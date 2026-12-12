@@ -374,6 +374,21 @@ python -m unittest discover -s tests -v
 python -m tests.integration.card_game.cards
 ```
 
+### GitHub Actions
+
+[Core tests](.github/workflows/ci.yml) は `feature/**`・`develop`・`main` への push と、
+`develop`・`main` 宛てのプルリクエストで実行します。Windows と Ubuntu のそれぞれで
+Python 3.11 と 3.14 を使い、パッケージのインストール、依存関係、CLI 起動、全テストを確認します。
+コードの静的検査と書式チェックは Ruff で行います。
+
+ローカルで同じ検査を行う場合は、本体をインストールした仮想環境で以下も実行します。
+
+```console
+python -m pip install ruff==0.17.7
+ruff check src tests examples
+ruff format --check src tests examples
+```
+
 開発ブランチは `develop` です。機能別に `feature/*` を切り、検証後に `develop` へ統合します。
 リリース用の `main` は別に管理します。
 

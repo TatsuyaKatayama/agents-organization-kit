@@ -1,10 +1,7 @@
-from contextlib import redirect_stdout
-from io import StringIO
 from pathlib import Path
 
 from test_cli import OrganizationCase
 
-from agokit.cli import main
 from examples.add_echo import add_echo
 
 
@@ -33,8 +30,7 @@ class QualityTest(OrganizationCase):
         skill = Path("skills/review/SKILL.md")
         original = skill.read_text(encoding="utf-8")
         skill.write_text(original.replace("合否とその根拠", "欠落"), encoding="utf-8")
-        with redirect_stdout(StringIO()):
-            self.assertEqual(main(["quality", "run", "demo"]), 1)
+        self.assertFalse(self.run_cli("quality", "run", "demo", exit_code=1)["ok"])
         failed = self.run_cli("quality", "show", "2")
         self.assertFalse(failed["ok"])
         delta = self.run_cli("quality", "compare", "1", "2")
@@ -45,6 +41,21 @@ class QualityTest(OrganizationCase):
         self.assertEqual(
             self.run_cli("quality", "compare", "2", "3")["improvements"], [["team", "handoff", 1]]
         )
+
+    def test_untested_team_prevents_skill_approval(self):
+        Path("teams/second.yaml").write_bytes(Path("teams/demo.yaml").read_bytes())
+        result = self.run_cli("quality", "check", "review", exit_code=1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["missing"], ["second"])
+        self.assertTrue(result["runs"]["demo"]["ok"])
+        Path("tests/second.yaml").write_bytes(Path("tests/demo.yaml").read_bytes())
+        spec = Path("packages/demo.yaml").read_text(encoding="utf-8")
+        Path("packages/second.yaml").write_text(
+            spec.replace("tests/demo.yaml", "tests/second.yaml"), encoding="utf-8"
+        )
+        checked = self.run_cli("quality", "check", "review")
+        self.assertTrue(checked["ok"])
+        self.assertEqual(set(checked["runs"]), {"demo", "second"})
 
     def test_incompatible_inputs(self):
         self.run_cli("quality", "run", "demo", "--repeat", "0", error=True)

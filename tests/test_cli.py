@@ -17,7 +17,8 @@ class OrganizationCase(unittest.TestCase):
         self.run_cli("init", str(self.root))
         self.enterContext(chdir(self.root))
 
-    def run_cli(self, *args, error=False):
+    def run_cli(self, *args, error=False, exit_code=0):
+        """Errors use stderr. Completed commands can report a negative outcome on stdout."""
         out = StringIO()
         err = StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -26,7 +27,7 @@ class OrganizationCase(unittest.TestCase):
             self.assertEqual(code, 1, out.getvalue())
             self.assertFalse(out.getvalue())
             return json.loads(err.getvalue())["error"]
-        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(code, exit_code, err.getvalue())
         return json.loads(out.getvalue())
 
     def start(self):

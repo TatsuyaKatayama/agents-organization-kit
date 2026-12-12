@@ -8,12 +8,15 @@ def emit(message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
 
 
-def update(data):
-    emit({"method": "session/update", "params": {"sessionId": "example", "update": data}})
+def update(data, session="example"):
+    emit({"method": "session/update", "params": {"sessionId": session, "update": data}})
 
 
-def text(value):
-    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": value}})
+def text(value, session="example"):
+    update(
+        {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": value}},
+        session,
+    )
 
 
 def main():
@@ -28,6 +31,8 @@ def main():
                 "resume": {"sessionCapabilities": {"resume": {}}},
                 "load": {"loadSession": True},
                 "none": {},
+                "stream": {},
+                "cancel": {},
             }
             result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
         elif method == "session/new":
@@ -42,7 +47,16 @@ def main():
             message = req["params"]["prompt"][0]["text"]
             if resumed and "# 担当" in message:
                 raise ValueError("duplicate instructions")
-            text("restored" if resumed else message)
+            if mode == "cancel":
+                text("partial")
+                emit({"id": req["id"], "result": {"stopReason": "cancelled"}})
+                continue
+            if mode == "stream":
+                text("先頭")
+                text("other-message", "unrelated")
+                text("と末尾")
+            else:
+                text("restored" if resumed else message)
             for cost in [0.1, 0.3 if resumed else 0.2]:
                 update(
                     {
@@ -51,6 +65,16 @@ def main():
                         "size": 500,
                         "cost": {"currency": "USD", "amount": cost},
                     }
+                )
+            if mode == "stream":
+                update(
+                    {
+                        "sessionUpdate": "usage_update",
+                        "used": 999,
+                        "size": 1000,
+                        "cost": {"currency": "USD", "amount": 99},
+                    },
+                    "unrelated",
                 )
             result = {
                 "stopReason": "end_turn",

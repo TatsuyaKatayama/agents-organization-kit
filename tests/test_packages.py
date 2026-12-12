@@ -52,6 +52,25 @@ class DistributionTest(OrganizationCase):
             self.run_cli("package", "install", str(self.two), "--update", error=True)
             self.assertTrue(self.skill.read_bytes().endswith(b"local"))
 
+    def test_updating_one_team_preserves_another_teams_shared_skill(self):
+        second = self.root.parent / "second.zip"
+        Path("teams/second.yaml").write_bytes(Path("teams/demo.yaml").read_bytes())
+        self.run_cli("package", "build", "second", str(second))
+        original = self.skill.read_bytes()
+        self.skill.write_bytes(original + b"\nchanged rule")
+        Path("workflows/request.py").write_text("unexpected change", encoding="utf-8")
+        self.run_cli("package", "build", "demo", str(self.two))
+        with chdir(self.dest):
+            self.run_cli("package", "install", str(self.one))
+            self.run_cli("package", "install", str(second))
+            previous = Path("workflows/request.py").read_bytes()
+            message = self.run_cli("package", "install", str(self.two), "--update", error=True)
+            self.assertIn("競合", message)
+            self.assertEqual(self.skill.read_bytes(), original)
+            self.assertEqual(Path("workflows/request.py").read_bytes(), previous)
+            self.assertEqual(Path(".agokit/packages/demo.zip").read_bytes(), self.one.read_bytes())
+            self.assertEqual(len(self.run_cli("team", "list")), 2)
+
     def test_checksum_and_traversal(self):
         with zipfile.ZipFile(self.one) as archive:
             data = {p: archive.read(p) for p in archive.namelist() if p != "manifest.json"}
