@@ -59,6 +59,15 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 `agokit workflow decide 3 accept --by secretary --reason "提出条件を確認"` で採否を記録する。
 判断材料が足りなければ保留し、ユーザーに相談する。
 
+## 相談と決裁
+
+起案前に `team show` で相談・作業委任・技能・成果物の条件を確認する。相談には Python の
+`ctx.consult`、別担当の工程には `ctx.run(..., role=...)` を使う。
+`job show` の decision_policy と votes で必要な票と投票履歴を確認する。
+一人が他の役割の判断を推測して投票しない。単独決裁は許された候補に限って
+`agokit workflow delegate 1 --by secretary --to reviewer --reason "現場判断に委ねる"`
+のように当該案件のジョブ単位で委譲できる。
+
 ## スキルの更新
 
 変更前に `agokit quality impact review` で依存先と試験定義を確認する。

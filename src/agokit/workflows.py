@@ -1,9 +1,10 @@
 """Trusted Python workflows with team-scoped requests, reviews and child jobs."""
 
 import runpy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from . import coordination
 from .deployment import Deployment, definition
 from .dispatch import ask
 from .ledger import connect
@@ -16,10 +17,13 @@ class Team:
     members: dict[str, str]
     proposers: list[str]
     approver: str
+    coordination: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, org, name):
-        data = definition(org, "teams", name, {"members", "proposers", "approver"})
+        data = definition(
+            org, "teams", name, {"members", "proposers", "approver"}, {"coordination"}
+        )
         members = data["members"]
         if not isinstance(members, dict) or not members or "secretary" in members:
             raise ValueError("members に役割と配置を指定してください。secretary は予約済みです。")
@@ -36,7 +40,9 @@ class Team:
             raise ValueError("起案できる役割を proposers に指定してください。")
         if validate_id(data["approver"]) not in roles:
             raise ValueError("決裁者がチームに存在しません。")
-        return cls(name, **data)
+        team = cls(name, **data)
+        coordination.validate(org, team)
+        return team
 
     def agent(self, org, role):
         if role == "secretary":
@@ -68,6 +74,7 @@ class Context:
         return self.org.workspace(self.project)
 
     async def consult(self, role, question, timeout=120):
+        coordination.allow(self.team, "consult", self.role, role)
         if role not in self.team.members:
             raise ValueError(f"依頼先がチームにありません: {role}")
         return await ask(
@@ -82,6 +89,7 @@ class Context:
     async def run(self, name, task, *, role=None):
         if role is None or role == self.role:
             return await _execute(self, name, task)
+        coordination.allow(self.team, "delegate", self.role, role)
         agent = self.team.agent(self.org, role)
         with connect(self.org) as db:
             sid = db.open_session(self.project, agent)["id"]
@@ -109,26 +117,11 @@ class Context:
         return decide(self.org, child, self.role, accepted, reason, parent=self.job)
 
 
-def decide(org, job, role, accepted, reason, parent=None):
-    if not reason.strip() or not isinstance(accepted, bool):
-        raise ValueError("採否と理由が必要です。")
-    with connect(org) as db:
-        row = db.show_job(job)
-        owner = db.workflow_owner(job)
-        if owner is None or (parent is not None and row["parent"] != parent):
-            raise ValueError("対象ワークフローのジョブではありません。")
-        if row["state"] not in ("approval", "unknown") or role != owner["approver"]:
-            raise ValueError("承認待ちのジョブと決裁権のある役割を指定してください。")
-        sid = db.open_session(row["project"], owner["approver_agent"])["id"]
-        db.attach(job, sid)
-        result = db.update_job(
-            job, sid, "completed" if accepted else "failed", note=reason, decision=True
-        )
-        db.close_session(sid)
-        return result
+decide = coordination.vote
 
 
 async def _execute(ctx, name, task):
+    coordination.allow(ctx.team, "procedures", ctx.role, name)
     if name in ctx.stack or len(ctx.stack) >= 12:
         raise ValueError(f"ワークフローの循環または階層上限: {name}")
     path = workflow_path(ctx.org, name)
@@ -145,6 +138,8 @@ async def _execute(ctx, name, task):
                 ctx.team.agent(ctx.org, ctx.team.approver),
             ),
         )
+        if ctx.job is None:
+            coordination.snapshot(db, ctx.team, job)
         db.update_job(job, ctx.session, "running")
     inner = replace(ctx, job=job, stack=(*ctx.stack, name))
     try:

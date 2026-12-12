@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS quality_runs (
     id INTEGER PRIMARY KEY, team TEXT NOT NULL, revision TEXT NOT NULL,
     inputs TEXT NOT NULL, started_at TEXT NOT NULL, planned INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS policies (
+    job INTEGER PRIMARY KEY REFERENCES jobs, policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS votes (
+    job INTEGER REFERENCES jobs, role TEXT, agent TEXT NOT NULL, accepted INTEGER NOT NULL,
+    reason TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (job,role)
+);
 CREATE TABLE IF NOT EXISTS trials (
     run INTEGER NOT NULL REFERENCES quality_runs, project TEXT PRIMARY KEY REFERENCES projects,
     variant TEXT NOT NULL, scenario TEXT NOT NULL, attempt INTEGER NOT NULL,
@@ -200,7 +207,11 @@ class Ledger:
         result = self._job(job)
         flow = self.workflow_owner(job)
         if flow:
+            from .coordination import policy
+
             result["workflow"] = dict(flow)
+            result["decision_policy"] = policy(self, job, flow)
+            result["votes"] = self.rows("SELECT * FROM votes WHERE job=? ORDER BY at", job)
         result["children"] = [
             r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (job,))
         ]
