@@ -7,6 +7,13 @@
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
+実装とサンプルは `develop` ブランチにあります。初めて本体を取得するときは次のようにします。
+
+```console
+git clone --branch develop https://github.com/TatsuyaKatayama/agents-organization-kit.git
+cd agents-organization-kit
+```
+
 ## Windows で始める
 
 Python 3.11 以上と Git を使います。本体のリポジトリで、以下を PowerShell から実行します。
@@ -145,7 +152,7 @@ agokit session close 2
 
 ## チームと入れ子のワークフロー
 
-上のデモを作成した組織で、以下を試せます。Phase 2 以前に作成したデモには新しい定義が
+上のデモを作成した組織で、以下を試せます。以前のバージョンで作成したデモには新しい定義が
 含まれないため、別の空ディレクトリで作成してください。
 
 ```console
@@ -173,6 +180,8 @@ agokit workflow decide 2 accept --by secretary --reason "案件への採用を�
 `await ctx.consult(役割, 質問)` で依頼、`await ctx.run(名前, 依頼文)` で子手順を起動し、
 `ctx.review(子ID, 真偽値, 理由)` で決裁、`ctx.note(内容, artifact=参照先)` で経過を記録します。
 出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。
+`await ctx.run("verify_case", task, role="verification")` では指定した担当者のセッションで
+Python 手順を実行します。LLM への問い合わせには `ctx.consult` を使います。
 **Python ファイルはローカルの権限で実行されます。** 信頼できるコードだけを実行してください。
 
 Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
@@ -212,6 +221,36 @@ agokit package build openfoam ../openfoam.zip
 6名の指示と11件の共有スキルを取り込みます。元の Kiro Crew 固有の指示は残るため、
 利用する実行基盤のコマンド、ツール権限、コンテナ、作業場所を実行前に調整してください。
 ツール・環境定義は参照用です。元の利用条件と出典は `licenses/openfoam/` に収録します。
+
+## スキル変更時のテストと組織の比較
+
+デモ組織では `agokit quality check review` が ACP での共有スキルの受け渡しを検査します。
+講習会の変換先では次のように実行できます。試験用のコピーで変更を試してください。
+
+```console
+agokit quality impact openfoam-common-ops
+agokit quality check openfoam-common-ops
+agokit quality show 1
+agokit quality run openfoam
+agokit quality compare 1 2
+```
+
+- `impact` は共有スキルの直接・間接の参照と配置から、対象チーム、配布対象のワークフロー、
+  試験定義の有無を示します。動的な Python 参照は解析しません。
+- `check` は対象チームごとに試験を実行します。未実施、試験未定義の対象チーム、失敗が
+  ある場合は終了コード 1 を返します。`run` はチームを直接指定します。
+- `tests/<チーム>.yaml` で `variants` に比較名とワークフロー名、`cases` に各試験の
+  入力文字列 `input` と期待文字列 `expected` を定義します。定義と関連する Python 手順は
+  `packages/<チーム>.yaml` の `include` に登録します。試験は秘書が起案し、期待値との完全一致で
+  採否を記録します。試験コードにも通常の業務と同じ実行権限があるため、信頼できる手順だけを使います。
+- 各試行で新規の `qa-*` 案件を作ります。`--repeat 3` で3回ずつ試せます。構成の版、所要秒数、
+  合格数、ジョブ数、ACP 依頼数、却下数を記録し、同じ入力と期待値の試験同士で比較します。
+  試行回数が違うときは、集計時間を比較する前に試行数を確認してください。
+
+講習会の例では、流入速度を10に固定した合成データを使います。単独の判定と、
+計算担当がファイルを書き検証担当が読み直す分業方式について、正常・規定違反・報告不一致を試します。
+この試験はファイルの受け渡しとスキルの必須記述を検査します。OpenFOAM の数値計算や
+LLM の判断精度を評価するものではありません。
 
 ## 保存と共有
 

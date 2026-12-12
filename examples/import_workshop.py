@@ -106,6 +106,13 @@ def convert(source: Path, root: Path):
         "利用条件は同梱の LICENSE と LICENSE.md を参照してください。\n",
     )
     extra.append("licenses/openfoam/SOURCE.md")
+    fixtures = Path(__file__).resolve().with_name("workshop")
+    for path in sorted(fixtures.glob("*.py")):
+        target = f"workflows/{path.name}"
+        write(target, path.read_text(encoding="utf-8"))
+        extra.append(target)
+    write("tests/openfoam.yaml", (fixtures / "openfoam.yaml").read_text(encoding="utf-8"))
+    extra.append("tests/openfoam.yaml")
     config("packages/openfoam.yaml", {"include": sorted(extra)})
     org = Organization.load(root)
     with connect(org):

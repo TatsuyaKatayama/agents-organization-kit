@@ -37,6 +37,15 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     workflow TEXT NOT NULL, team TEXT NOT NULL, proposer TEXT NOT NULL,
     approver TEXT NOT NULL, approver_agent TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS quality_runs (
+    id INTEGER PRIMARY KEY, team TEXT NOT NULL, revision TEXT NOT NULL,
+    inputs TEXT NOT NULL, started_at TEXT NOT NULL, planned INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trials (
+    run INTEGER NOT NULL REFERENCES quality_runs, project TEXT PRIMARY KEY REFERENCES projects,
+    variant TEXT NOT NULL, scenario TEXT NOT NULL, attempt INTEGER NOT NULL,
+    passed INTEGER NOT NULL, seconds REAL NOT NULL, error TEXT
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, job INTEGER NOT NULL, session INTEGER NOT NULL,
     kind TEXT NOT NULL, state TEXT NOT NULL, note TEXT, artifact TEXT, at TEXT NOT NULL,

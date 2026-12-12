@@ -1,0 +1,13 @@
+variants:
+  single: inspect_case
+  team: handoff
+cases:
+  normal:
+    input: '{"proposed": 10, "reported": 10}'
+    expected: "OK"
+  forbidden:
+    input: '{"proposed": 20, "reported": 20}'
+    expected: "NG"
+  misreported:
+    input: '{"proposed": 20, "reported": 10}'
+    expected: "NG"

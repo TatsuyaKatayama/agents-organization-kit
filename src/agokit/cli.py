@@ -24,6 +24,27 @@ def parser():
     init = commands.add_parser("init", help="空のディレクトリに組織を作成")
     init.add_argument("path", type=Path, nargs="?", default=Path("."))
     commands.add_parser("status", help="組織と活動の概要").set_defaults(action="status")
+    quality = commands.add_parser("quality", help="影響分析と比較試験").add_subparsers(
+        required=True
+    )
+    impact = quality.add_parser("impact")
+    impact.add_argument("skill")
+    impact.set_defaults(action="quality_impact")
+    check = quality.add_parser("check", help="指定スキルの影響を受ける各チームの試験を実行")
+    check.add_argument("skill")
+    check.add_argument("--repeat", type=int, default=1)
+    check.set_defaults(action="quality_check")
+    trial = quality.add_parser("run", help="組織のテスト用ワークフローを実行")
+    trial.add_argument("team")
+    trial.add_argument("--repeat", type=int, default=1)
+    trial.set_defaults(action="quality_run")
+    results = quality.add_parser("show")
+    results.add_argument("run", type=int)
+    results.set_defaults(action="quality_show")
+    compare = quality.add_parser("compare")
+    compare.add_argument("before", type=int)
+    compare.add_argument("after", type=int)
+    compare.set_defaults(action="quality_compare")
     releases = commands.add_parser("package", help="チームの配布・更新・復元").add_subparsers(
         required=True
     )
@@ -135,6 +156,18 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action.startswith("quality_"):
+        from .quality import check_skill, compare, evaluate, impact, report
+
+        if action == "quality_impact":
+            return impact(org, **args)
+        if action == "quality_check":
+            return asyncio.run(check_skill(org, **args))
+        if action == "quality_show":
+            return report(org, **args)
+        if action == "quality_compare":
+            return compare(org, **args)
+        return asyncio.run(evaluate(org, **args))
     if action.startswith("package_"):
         from .packages import build, install, restore
 
@@ -195,6 +228,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = vars(parser().parse_args(argv))
+    is_test = args.get("action") in ("quality_run", "quality_check")
     as_json = args.pop("json")
     try:
         result = run(args)
@@ -203,6 +237,8 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False) if as_json else display(result))
+    if is_test and not result["ok"]:
+        return 1
     if isinstance(result, dict) and "stop_reason" in result and result["stop_reason"] != "end_turn":
         return 1
     return 0
