@@ -3,7 +3,7 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第5段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)に続く第6段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
@@ -171,6 +171,26 @@ OS と実行ファイルを検査します。`--probe` とツール実行時は�
 先頭64 KiB まで返します。ワークフローでは配置済みの役割から `ctx.tool("python-version")`
 で呼び出せます。この許可リストの適用先は agokit 経由のツール実行です。外部製品のツール制限は
 各実行基盤でも設定してください。信頼済みの定義だけを使用します。
+
+## 秘書から組織を作る
+
+以前に初期化した組織では、秘書に「`agokit guide` の最新手順を読んで」と依頼します。
+既存のファイルは上書きしません。以下は新しい組織の例です。
+
+```console
+agokit skill add review --instructions "提出物を根拠と照らして判定する"
+agokit agent add checker --skill review --instructions "独立した検証担当"
+agokit runtime add local --command codex-acp
+agokit deployment add checker-local --agent checker --runtime local
+agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer
+agokit workflow create inspect --team analysis --step reviewer
+agokit workflow check inspect
+```
+
+`--command` の後ろは実行ファイルと引数です。実際の導入先に合わせてください。
+`--member` と `--step` は複数指定できます。ステップには役割名または既存手順名
+（例 `--step "@inspect"`）を使います。生成した Python は前工程の回答を次の工程へ渡し、
+子ジョブの決裁を人または秘書に残します。構文検査では実行時の挙動や安全性は判定できません。
 
 ## チームと入れ子のワークフロー
 

@@ -5,6 +5,22 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 
 # 案件の記録手順
 
+## 担当者の追加と Python 手順の作成
+
+ユーザーがチーム作成を依頼したら目的、成果物、起案者、決裁者を整理する。
+`agokit agent list`、`agokit skill list`、`agokit runtime list` を確認し、既存の資産を優先する。
+以下は例。作成だけを依頼されたときは実行せず、生成したファイルの場所と内容を報告する。
+
+1. `agokit skill add review --instructions "根拠と判定を返す"` で共有手順を用意する。
+2. `agokit agent add checker --skill review --instructions "成果物を独立に検証する"` で登録する。
+3. `agokit runtime add local --command codex-acp` と `agokit deployment add checker-local --agent checker --runtime local` で配置する。
+4. `agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer` で編成する。
+5. `agokit workflow create inspect --team analysis --step reviewer` で手順を生成する。
+   複数の --step は順次実行する。既存手順の呼び出しは --step "@inspect" と指定する。
+   前の回答を次の担当に渡してよいか、作業範囲と情報共有の条件を確認する。
+6. `agokit workflow check inspect` で構文を検査し、Python の内容と配置を確認する。
+   分岐や固有の評価基準は生成された手順を編集して反映する。配布には packages/ への追記が必要。
+
 組織のルートまたはその配下で実行する。構造化出力には `agokit --json status` のように
 サブコマンドの前に `--json` を付ける。例の名前と番号は実際の値に置き換える。
 
