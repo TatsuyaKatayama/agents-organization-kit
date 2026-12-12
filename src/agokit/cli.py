@@ -1,6 +1,7 @@
 """Command line interface used by people and by the secretary."""
 
 import argparse
+import asyncio
 import json
 import sqlite3
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import yaml
 
+from .deployment import Deployment, deployments
 from .ledger import STATES, connect
 from .organization import Organization, initialize
 
@@ -22,6 +24,19 @@ def parser():
     init = commands.add_parser("init", help="空のディレクトリに組織を作成")
     init.add_argument("path", type=Path, nargs="?", default=Path("."))
     commands.add_parser("status", help="組織と活動の概要").set_defaults(action="status")
+
+    targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
+    targets.add_parser("list", help="配置一覧").set_defaults(action="deployments")
+    inspect = targets.add_parser("show", help="起動せずに配置と共有スキルを確認")
+    inspect.add_argument("deployment")
+    inspect.set_defaults(action="deployment")
+    ask = commands.add_parser("ask", help="ローカルの ACP 担当者に1件依頼")
+    ask.add_argument("deployment")
+    ask.add_argument("task")
+    ask.add_argument("--project", required=True)
+    ask.add_argument("--parent", type=int)
+    ask.add_argument("--timeout", type=int, default=120, help="待ち時間の上限（秒）")
+    ask.set_defaults(action="ask")
 
     projects = commands.add_parser("project", help="案件と作業場所").add_subparsers(required=True)
     create = projects.add_parser("create", help="案件を登録し作業場所を作成")
@@ -76,6 +91,14 @@ def run(args):
 
     org = Organization.load(Path.cwd())
     action = args.pop("action")
+    if action == "deployments":
+        return deployments(org)
+    if action == "deployment":
+        return Deployment.load(org, args["deployment"]).summary()
+    if action == "ask":
+        from .dispatch import ask
+
+        return asyncio.run(ask(org, **args))
     with connect(org) as ledger:
         return getattr(ledger, action)(**args)
 
@@ -112,4 +135,6 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False) if as_json else display(result))
+    if isinstance(result, dict) and "stop_reason" in result and result["stop_reason"] != "end_turn":
+        return 1
     return 0

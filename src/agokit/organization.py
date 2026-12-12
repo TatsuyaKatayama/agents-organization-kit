@@ -56,6 +56,17 @@ def initialize(path: Path) -> dict:
     return {"root": str(root), "agent_file": "agents/secretary.md"}
 
 
+def read_markdown(path: Path) -> tuple[dict, str]:
+    text = path.read_text(encoding="utf-8-sig")
+    parts = re.split(r"^---[ \t]*$", text, maxsplit=2, flags=re.MULTILINE)
+    if len(parts) != 3 or parts[0].strip():
+        raise ValueError(f"{path.name}: YAML フロントマターが必要です。")
+    meta = yaml.safe_load(parts[1])
+    if not isinstance(meta, dict) or not meta:
+        raise ValueError(f"{path.name}: フロントマターはマッピングで指定してください。")
+    return meta, parts[2].strip()
+
+
 @dataclass(frozen=True)
 class Organization:
     root: Path
@@ -94,12 +105,8 @@ class Organization:
                     f"大文字・小文字だけが異なるエージェントが存在します: {agent.name}"
                 )
             known_names.add(agent.stem.lower())
-            text = agent.read_text(encoding="utf-8-sig")
-            parts = re.split(r"^---[ \t]*$", text, maxsplit=2, flags=re.MULTILINE)
-            if len(parts) != 3 or parts[0].strip():
-                raise ValueError(f"{agent.name}: YAML フロントマターが必要です。")
-            meta = yaml.safe_load(parts[1])
-            if not isinstance(meta, dict) or meta.get("id") != validate_id(agent.stem):
+            meta, _ = read_markdown(agent)
+            if meta.get("id") != validate_id(agent.stem):
                 raise ValueError(f"{agent.name}: id をファイル名に合わせてください。")
             skills = meta.get("skills", [])
             if not isinstance(skills, list) or not all(isinstance(s, str) for s in skills):
