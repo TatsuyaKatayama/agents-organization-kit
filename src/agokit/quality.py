@@ -138,14 +138,16 @@ async def evaluate(org, team, repeat=1):
                 try:
                     result = await run_workflow(org, workflow, project, team, case["input"])
                     passed = result["response"] == case["expected"]
-                    decide(
+                    decision = decide(
                         org,
                         result["job"],
                         group.approver,
                         passed,
                         f"試験 {name}: 期待値と{'一致' if passed else '不一致'}",
                     )
-                    if not passed:
+                    if decision["state"] not in ("completed", "failed"):
+                        error = "合議未完了"
+                    elif not passed:
                         error = "出力不一致"
                 except (ValueError, OSError) as exc:
                     error = str(exc)

@@ -106,6 +106,14 @@ def parser():
     review.add_argument("--by", dest="role", default="secretary")
     review.add_argument("--reason", required=True)
     review.set_defaults(action="decide")
+    from .coordination import delegate
+
+    assign = flows.add_parser("delegate", help="単独決裁を許可された代理に委譲")
+    assign.add_argument("job", type=int)
+    assign.add_argument("--by", dest="role", required=True)
+    assign.add_argument("--to", required=True)
+    assign.add_argument("--reason", required=True)
+    assign.set_defaults(action="extension", handler=delegate)
 
     projects = commands.add_parser("project", help="案件と作業場所").add_subparsers(required=True)
     create = projects.add_parser("create", help="案件を登録し作業場所を作成")

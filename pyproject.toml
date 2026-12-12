@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agents-organization-kit"
-version = "0.1.0.dev6"
+version = "0.1.0.dev7"
 description = "Local organization and job management for AI agent teams"
 readme = "README.md"
 license = "MIT"

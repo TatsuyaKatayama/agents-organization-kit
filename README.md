@@ -3,7 +3,7 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)に続く第6段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)に続く第7段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
@@ -229,6 +229,38 @@ Python 手順を実行します。LLM への問い合わせには `ctx.consult` 
 Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
 実行コマンドはリストの代わりに `command: {windows: [...], linux: [...]}` と指定できます。
 それぞれの OS の CLI が現在のルートからワークスペースを解決します。
+
+## チームの調整方法と決裁
+
+`teams/demo.yaml` に任意で以下を追記できます。
+
+```yaml
+coordination:
+  consult: {secretary: [reviewer]}
+  delegate: {secretary: [reviewer]}
+  procedures: {secretary: [request, review], reviewer: [review]}
+  skills: {reviewer: [review]}
+  artifacts: [report.md]
+  decision:
+    rule: unanimous
+    voters: [secretary, reviewer]
+```
+
+- 相互調整は `consult` で相談可能な相手を、直接監督は `delegate` で作業を委任できる相手を指定します。
+  `procedures` は役割別の手順です。この3項目は省略した項目に限り従来通り制限しません。
+  指定すると列挙した組み合わせのみ許可します。
+- `skills` は共有スキルへの参照を検査します。技能の習熟度には別途テストが必要です。
+  `artifacts` は最上位の承認時に案件内で存在を確認するファイルです。内容は決裁者が確認します。
+- 最上位は `majority`（全有権者の過半数）、`unanimous`（全員一致）、または既定の
+  `single`（approver による単独決裁）です。子ジョブは従来通り approver が判定します。
+  `workflow decide` を役割ごとに実行します。同一担当者の重複投票はできません。
+  投票規則は起案時に保存し、可決または可決不能になった時点で確定します。
+- 単独決裁で `decision: {rule: single, delegates: [reviewer]}` と設定すると、
+  `agokit workflow delegate 1 --by secretary --to reviewer --reason "担当変更"`
+  により対象ジョブの決裁を一度だけ移せます。委譲・投票の履歴は `job show` で確認します。
+
+これらは単一ユーザーのワークフローで使う規則です。Python コードや直接の CLI 操作に対する
+OS レベルの権限制御は行いません。品質試験は代理投票をせず、未決の合議は未合格として扱います。
 
 ## チームの配布・更新
 
