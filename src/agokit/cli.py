@@ -38,6 +38,29 @@ def parser():
     ask.add_argument("--timeout", type=int, default=120, help="待ち時間の上限（秒）")
     ask.set_defaults(action="ask")
 
+    teams = commands.add_parser("team", help="チーム構成と権限").add_subparsers(required=True)
+    teams.add_parser("list").set_defaults(action="teams")
+    team = teams.add_parser("show")
+    team.add_argument("team")
+    team.set_defaults(action="team")
+    flows = commands.add_parser("workflow", help="Python ワークフロー").add_subparsers(
+        required=True
+    )
+    flows.add_parser("list").set_defaults(action="workflows")
+    start = flows.add_parser("run", help="信頼できる組織の Python コードを実行")
+    start.add_argument("name")
+    start.add_argument("task")
+    start.add_argument("--project", required=True)
+    start.add_argument("--team", required=True)
+    start.add_argument("--by", dest="role", default="secretary")
+    start.set_defaults(action="workflow")
+    review = flows.add_parser("decide", help="成果を確認して採否を記録")
+    review.add_argument("job", type=int)
+    review.add_argument("choice", choices=("accept", "reject"))
+    review.add_argument("--by", dest="role", default="secretary")
+    review.add_argument("--reason", required=True)
+    review.set_defaults(action="decide")
+
     projects = commands.add_parser("project", help="案件と作業場所").add_subparsers(required=True)
     create = projects.add_parser("create", help="案件を登録し作業場所を作成")
     create.add_argument("project", help="例: cfd-01")
@@ -95,11 +118,27 @@ def run(args):
         return deployments(org)
     if action == "deployment":
         return Deployment.load(org, args["deployment"]).summary()
+    if action in ("teams", "team", "workflow", "decide", "workflows"):
+        from .workflows import Team, decide, run_workflow
+
+        if action == "teams":
+            return [
+                vars(Team.load(org, p.stem)) for p in sorted((org.root / "teams").glob("*.yaml"))
+            ]
+        if action == "team":
+            return vars(Team.load(org, args["team"]))
+        if action == "workflows":
+            return [{"name": p.stem} for p in sorted((org.root / "workflows").glob("*.py"))]
+        if action == "decide":
+            return decide(org, accepted=args.pop("choice") == "accept", **args)
+        return asyncio.run(run_workflow(org, **args))
     if action == "ask":
         from .dispatch import ask
 
         return asyncio.run(ask(org, **args))
     with connect(org) as ledger:
+        if action == "update_job" and ledger.workflow_owner(args["job"]):
+            raise ValueError("ワークフローの判定には workflow decide を使ってください。")
         return getattr(ledger, action)(**args)
 
 

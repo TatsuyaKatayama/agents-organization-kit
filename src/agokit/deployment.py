@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,6 +93,8 @@ class Deployment:
         if (spec["protocol"], spec["transport"]) != ("acp", "stdio"):
             raise ValueError("現在は ACP の stdio 接続のみ利用できます。")
         cmd = spec["command"]
+        if isinstance(cmd, dict):
+            cmd = cmd.get("windows" if os.name == "nt" else "linux")
         if (
             not isinstance(cmd, list)
             or not cmd

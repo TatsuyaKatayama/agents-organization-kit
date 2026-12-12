@@ -1,9 +1,12 @@
 """One ACP turn per CLI invocation. No transaction spans a network or process wait."""
 
 import asyncio
+import logging
+from contextlib import contextmanager
 from pathlib import Path
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
+from acp.exceptions import RequestError
 from acp.schema import (
     AgentMessageChunk,
     DeniedOutcome,
@@ -16,6 +19,26 @@ from .ledger import connect
 from .organization import Organization
 
 
+@contextmanager
+def codex_notifications():
+    # Python SDK 1.1 has no route for this optional Codex status notification.
+    # Only ignore its method-not-found log. Never ignore request failures.
+    def supported(record):
+        return not (
+            record.args == ("quota/status_update",)
+            and record.exc_info
+            and isinstance(record.exc_info[1], RequestError)
+            and record.exc_info[1].code == -32601
+        )
+
+    logger = logging.getLogger("acp.connection")
+    logger.addFilter(supported)
+    try:
+        yield
+    finally:
+        logger.removeFilter(supported)
+
+
 class ActivityClient:
     def __init__(self, org, session, job):
         self.org = org
@@ -24,6 +47,9 @@ class ActivityClient:
         self.external_id = None
         self.chunks = []
         self.previous = None
+
+    async def auth_status_update(self, state, **kwargs):
+        self.record("auth_status_update")
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         if session_id == self.external_id:
@@ -51,6 +77,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         client,
         *deployment.command,
         cwd=cwd,
+        use_unstable_protocol=True,  # SDK 1.1 gates auth/status_update behind this flag.
         transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4 * 1024 * 1024},
     ) as (conn, _process):
         info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
@@ -83,8 +110,9 @@ async def ask(
     client = ActivityClient(org, session, job)
     state, reason = "unknown", "interrupted"
     try:
-        async with asyncio.timeout(timeout):
-            reason = await turn(client, target, workspace, task)
+        with codex_notifications():
+            async with asyncio.timeout(timeout):
+                reason = await turn(client, target, workspace, task)
         state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
     except TimeoutError as exc:
         reason = "timeout"

@@ -32,6 +32,29 @@ description: 判定手順
 """,
         "runtimes/echo.yaml": yaml.safe_dump(runtime, allow_unicode=True),
         "deployments/checker-local.yaml": "agent: checker\nhost: local\nruntime: echo\n",
+        "teams/demo.yaml": """members:
+  reviewer: checker-local
+proposers: [secretary, reviewer]
+approver: secretary
+""",
+        "workflows/review.py": """async def run(ctx, task):
+    reply = await ctx.consult("reviewer", task)
+    ctx.note("担当者からの回答を確認")
+    if reply["state"] != "approval":
+        raise ValueError("正常な回答がありません。")
+    if ctx.role == ctx.team.approver:
+        ok = task in reply["response"]
+        ctx.review(reply["job"], ok, "依頼文の一致を検査")
+        if not ok:
+            raise ValueError("依頼文が一致しません。")
+    return reply["response"]
+""",
+        "workflows/request.py": """async def run(ctx, task):
+    child = await ctx.run("review", task)
+    if ctx.role == ctx.team.approver:
+        ctx.review(child["job"], True, "照合の成功を確認")
+    return child["response"]
+""",
     }
     for name in definitions:
         if (root / name).exists():
