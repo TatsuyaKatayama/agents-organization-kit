@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from agokit.cli import main
 
 
-class CliTest(unittest.TestCase):
+class OrganizationCase(unittest.TestCase):
     def setUp(self):
         tmp = self.enterContext(TemporaryDirectory())
         self.enterContext(chdir(tmp))
@@ -35,6 +35,8 @@ class CliTest(unittest.TestCase):
         job = self.run_cli("job", "create", "境界条件の検証", "--session", str(session["id"]))
         return str(session["id"]), str(job["id"])
 
+
+class CliTest(OrganizationCase):
     def test_minimal_organization(self):
         self.assertTrue(Path(".agokit/management.db").is_file())
         self.assertFalse(Path("agents/skills").exists())

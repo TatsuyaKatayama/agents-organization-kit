@@ -3,8 +3,9 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第1段階です。セッションとジョブは CLI を通じて記録します。
-Codex の会話の自動取得、ACP によるエージェント起動、ワークフローの実行は今後の実装範囲です。
+現在は[基本設計](docs/設計書.md)の第2段階です。秘書からローカルの担当者に
+ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
+秘書の外部アプリの会話は自動取得しません。ワークフローの実行は今後の実装範囲です。
 
 ## Windows で始める
 
@@ -76,6 +77,71 @@ agokit session close 1
 - 同一案件内の引き継ぎには `agokit job attach <ジョブID> --session <新セッションID>` を使います。
 - `completed`、`failed`、`cancelled` は終了状態です。成果物は参照先を記録し、存在や品質の確認は担当者が行います。
 - 詳細は `agokit --help` と各サブコマンドの `--help` で確認できます。機械処理には `agokit --json status` のように指定します。
+
+## ACP で担当者に依頼する
+
+### ローカルで試す
+
+本体のルートで仮想環境を有効にし、以下を実行します。Windows では
+`$env:Path = "$PWD\.venv\Scripts;$env:Path"` でも同じ手順を試せます。
+デモ担当者は別プロセスで動き、受け取った指示をそのまま返します。LLM や外部サービスは使用しません。
+
+```console
+agokit init ../DemoOrg
+python examples/add_echo.py ../DemoOrg
+cd ../DemoOrg
+agokit project create demo
+agokit deployment show checker-local
+agokit ask checker-local "計算条件を確認してください" --project demo
+agokit session list
+agokit job show 1
+```
+
+出力には、作業場所 `demo`、担当者の指示、共有スキル `review` と依頼文が含まれます。
+秘書専用の `agokit-management` は含まれません。デモ設定は実行した Python とサンプルの
+絶対パスを参照します。本体を移動した場合は `runtimes/echo.yaml` を修正してください。
+
+### 実際の担当者の配置
+
+担当者の定義、配置、接続先を別々に変更できます。上記のデモでは以下を作成します。
+
+| ファイル | 内容 |
+|---|---|
+| `agents/checker.md` | 担当者の指示と `skills: [review]` |
+| `skills/review/SKILL.md` | 共有手順。依存先があればフロントマターの `requires: [base]` などで指定 |
+| `deployments/checker-local.yaml` | `agent: checker`、`host: local`、`runtime: echo` |
+| `runtimes/echo.yaml` | 接続方式と実行ファイル、引数 |
+
+実際の ACP 対応プログラムを使う場合は、例えば `runtimes/local-agent.yaml` を次の形式で作成し、
+配置の `runtime` を `local-agent` に変更します。コマンドは導入済みのアダプターに合わせてください。
+
+```yaml
+protocol: acp
+transport: stdio
+command: ['/absolute/path/to/acp-agent', '--stdio']
+```
+
+- `local` は CLI を実行している OS です。Windows と WSL ではそれぞれのパスを使います。
+  `deployment show` は起動せずにコマンド、抽出対象、構成のハッシュを表示します。
+- `ask` は案件のワークスペースを作業ディレクトリとして指定のプログラムを起動します。
+  **信頼するプログラム・組織定義だけを使用してください。** ACP の権限要求は自動承認しません。
+  子プロセス自体は OS の実行ユーザー権限で動きます。コマンドや引数に認証情報を書かないでください。
+- 共有スキルは `SKILL.md` の本文を依存順で一度ずつ読み、担当者の指示と合わせて最初のプロンプトに
+  含めます。スクリプトや添付資料の配布は未対応です。循環参照や欠落があれば起動前に停止します。
+- 一度の `ask` で新しいセッションとジョブを作成し、応答後に接続を閉じます。
+  `--parent` で同じ案件の親ジョブを指定できます。`--timeout` は秒単位で既定値は120です。
+- 依頼文はジョブ名として保存されます。応答本文は CLI に返し、台帳には通知種別と終了理由を記録します。
+  `end_turn` は `approval`（承認待ち）です。タイムアウトは `unknown` とし、再実行前に結果を確認します。
+  `session list` の内部 ID でセッションを識別します。外部 ID は別プロセス間で重複する場合があります。
+
+デモの応答を秘書が確認して完了にする例です。実際の ID は台帳で確認してください。
+
+```console
+agokit session open demo
+agokit job attach 1 --session 2
+agokit job update 1 completed --session 2 --note "応答と共有スキルを確認済み"
+agokit session close 2
+```
 
 ## 保存と共有
 

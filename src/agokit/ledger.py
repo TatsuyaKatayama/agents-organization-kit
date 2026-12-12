@@ -18,6 +18,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     agent TEXT NOT NULL, external_id TEXT,
     opened_at TEXT NOT NULL, closed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS acp_runs (
+    session INTEGER PRIMARY KEY REFERENCES sessions,
+    deployment TEXT NOT NULL, runtime TEXT NOT NULL, revision TEXT NOT NULL,
+    stop_reason TEXT
+);
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects,
     parent INTEGER REFERENCES jobs, title TEXT NOT NULL,
@@ -92,8 +97,10 @@ class Ledger:
 
     def sessions(self, project=None):
         return self.rows(
-            """SELECT s.*, COALESCE(s.closed_at, MAX(e.at), s.opened_at) AS last_activity
-               FROM sessions s LEFT JOIN events e ON e.session=s.id
+            """SELECT s.*, a.deployment, a.runtime, a.revision, a.stop_reason,
+                      COALESCE(s.closed_at, MAX(e.at), s.opened_at) AS last_activity
+               FROM sessions s LEFT JOIN acp_runs a ON a.session=s.id
+               LEFT JOIN events e ON e.session=s.id
                WHERE (? IS NULL OR s.project=?) GROUP BY s.id ORDER BY s.id""",
             project,
             project,
@@ -122,9 +129,40 @@ class Ledger:
 
     def close_session(self, session):
         self._active(session)
+        if self.db.execute(
+            "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason IS NULL", (session,)
+        ).fetchone():
+            raise ValueError("ACP で実行中のセッションです。")
         at = now()
         self.db.execute("UPDATE sessions SET closed_at=? WHERE id=?", (at, session))
         return {"id": session, "closed_at": at}
+
+    def begin_acp(self, project, deployment, task, parent):
+        session = self.open_session(project, deployment.agent)
+        sid = session["id"]
+        self.db.execute(
+            "INSERT INTO acp_runs(session,deployment,runtime,revision) VALUES (?,?,?,?)",
+            (sid, deployment.name, deployment.runtime, deployment.summary()["revision"]),
+        )
+        job = self.create_job(task, sid, parent)
+        self.update_job(job["id"], sid, "running")
+        return sid, job["id"]
+
+    def bind_acp(self, session, external_id):
+        self.db.execute("UPDATE sessions SET external_id=? WHERE id=?", (external_id, session))
+
+    def activity(self, job, session, kind):
+        # An activity notification is not itself a workflow state transition.
+        state = self._job(job)["state"]
+        if state not in FINAL:
+            self._record(job, session, "acp", state, note=kind)
+
+    def end_acp(self, job, session, reason, state):
+        self.db.execute("UPDATE acp_runs SET stop_reason=? WHERE session=?", (reason, session))
+        if self._job(job)["state"] not in FINAL:
+            self.update_job(job, session, state, note=reason)
+        self.close_session(session)
+        return self._job(job)
 
     def jobs(self, project=None, state=None):
         return self.rows(
