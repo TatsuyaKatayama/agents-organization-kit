@@ -61,6 +61,41 @@ class CardTests(unittest.TestCase):
     def test_ties_in_ring(self):
         self.assertEqual(self.play("peer", [6] * 4)["selected"], ["A", "B"])
 
+    def test_all_teams_handle_a_different_deal_and_tie_at_cutoff(self):
+        for mode in POLICIES:
+            with self.subTest(team=mode):
+                result = self.play(mode, [5, 5, 8, 1])
+                self.assertEqual(result["selected"], ["C", "A"])
+
+    def test_concurrent_projects_keep_hands_and_session_histories_separate(self):
+        deal(self.org, "first", CARDS)
+        deal(self.org, "second", [17, 1, 2, 3])
+
+        async def read_both():
+            return await asyncio.gather(
+                *(ask(self.org, "A", project, READ, timeout=10) for project in ("first", "second"))
+            )
+
+        first, second = asyncio.run(read_both())
+        self.assertNotEqual(first["external_id"], second["external_id"])
+        for project, reply, number in [("first", first, 4), ("second", second, 17)]:
+            self.assertEqual(
+                json.loads(reply["response"])["report"], {"player": "A", "value": number}
+            )
+            rows, sessions = trace(self.org, project)
+            self.assertEqual([r["id"] for r in rows], [reply["job"]])
+            self.assertEqual([s["id"] for s in sessions], [reply["session"]])
+            self.assertTrue(sessions[0]["closed_at"])
+
+    def test_wrong_member_cannot_take_a_second_seat_on_council(self):
+        path = self.org.root / "teams/council.yaml"
+        team = yaml.safe_load(path.read_text(encoding="utf-8"))
+        team["members"]["B"] = "A"
+        path.write_text(yaml.safe_dump(team), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "複数の決裁枠"):
+            self.play("council")
+        self.assertEqual(trace(self.org, "council"), ([], []))
+
     def test_no_secretary_proposal_in_bottomup(self):
         deal(self.org, "case", CARDS)
         with self.assertRaisesRegex(ValueError, "起案権"):
