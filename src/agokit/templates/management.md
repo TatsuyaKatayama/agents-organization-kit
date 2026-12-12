@@ -33,3 +33,12 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
    一回の依頼で ACP セッションは閉じる。承認待ちのジョブを秘書のセッションへ
    `job attach` で関連付け、成果を確認してから `job update` で判定を記録する。
 4. 状態が unknown の場合は結果を確認するまで再実行しない。
+
+## チームとワークフロー
+
+`agokit team list` と `agokit workflow list` で候補を確認する。
+信頼済みの Python 手順を `agokit workflow run request "確認" --team demo --project demo --by reviewer`
+のように実行する。役割の指定はユーザーが認めた範囲に限る。担当者が起案した場合は
+`agokit job show 1` から子をたどり、決裁者が末端から順番に
+`agokit workflow decide 3 accept --by secretary --reason "提出条件を確認"` で採否を記録する。
+判断材料が足りなければ保留し、ユーザーに相談する。

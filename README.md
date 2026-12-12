@@ -3,9 +3,9 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第2段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)の第3段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
-秘書の外部アプリの会話は自動取得しません。ワークフローの実行は今後の実装範囲です。
+秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
 ## Windows で始める
 
@@ -142,6 +142,42 @@ agokit job attach 1 --session 2
 agokit job update 1 completed --session 2 --note "応答と共有スキルを確認済み"
 agokit session close 2
 ```
+
+## チームと入れ子のワークフロー
+
+上のデモを作成した組織で、以下を試せます。Phase 2 以前に作成したデモには新しい定義が
+含まれないため、別の空ディレクトリで作成してください。
+
+```console
+agokit team show demo
+agokit workflow list
+agokit workflow run request "条件確認" --team demo --project demo --by reviewer
+agokit job list --project demo
+```
+
+`request → review → ACP担当者` の三階層でジョブを作ります。`teams/demo.yaml` の
+`members` は役割と配置の対応、`proposers` は起案可能な役割、`approver` は決裁者です。
+現場の reviewer が起案した場合、秘書が出力を確認し、末端から順に以下のように採否を記録します。
+番号は例です。却下は `reject` を指定します。子の判定は親の判定と別に記録します。
+
+```console
+agokit workflow decide 4 accept --by secretary --reason "依頼との一致を確認"
+agokit workflow decide 3 accept --by secretary --reason "照合結果を確認"
+agokit workflow decide 2 accept --by secretary --reason "案件への採用を決定"
+```
+
+秘書が起案すると、このデモは文字列照合を行い子を自動判定します。最上位は承認待ちです。
+役割の指定は単一ユーザーの組織実験用であり、本人認証は行いません。
+
+`workflows/<名前>.py` に `async def run(ctx, task)` を定義し、文字列を返します。
+`await ctx.consult(役割, 質問)` で依頼、`await ctx.run(名前, 依頼文)` で子手順を起動し、
+`ctx.review(子ID, 真偽値, 理由)` で決裁、`ctx.note(内容, artifact=参照先)` で経過を記録します。
+出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。
+**Python ファイルはローカルの権限で実行されます。** 信頼できるコードだけを実行してください。
+
+Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
+実行コマンドはリストの代わりに `command: {windows: [...], linux: [...]}` と指定できます。
+それぞれの OS の CLI が現在のルートからワークスペースを解決します。
 
 ## 保存と共有
 

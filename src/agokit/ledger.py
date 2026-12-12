@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS job_sessions (
     job INTEGER REFERENCES jobs, session INTEGER REFERENCES sessions,
     PRIMARY KEY (job, session)
 );
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    job INTEGER PRIMARY KEY REFERENCES jobs,
+    workflow TEXT NOT NULL, team TEXT NOT NULL, proposer TEXT NOT NULL,
+    approver TEXT NOT NULL, approver_agent TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY, job INTEGER NOT NULL, session INTEGER NOT NULL,
     kind TEXT NOT NULL, state TEXT NOT NULL, note TEXT, artifact TEXT, at TEXT NOT NULL,
@@ -184,6 +189,9 @@ class Ledger:
 
     def show_job(self, job):
         result = self._job(job)
+        flow = self.workflow_owner(job)
+        if flow:
+            result["workflow"] = dict(flow)
         result["children"] = [
             r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (job,))
         ]
@@ -235,19 +243,33 @@ class Ledger:
             return row
         return self._record(job, session, "attached", row["state"])
 
-    def update_job(self, job, session, state, note=None, artifact=None):
-        self._check_job(job, self._active(session)["project"])
+    def workflow_owner(self, job):
+        return self.db.execute(
+            """SELECT w.* FROM workflow_runs w JOIN jobs j ON w.job IN (j.id, j.parent)
+            WHERE j.id=? ORDER BY w.job DESC LIMIT 1""",
+            (job,),
+        ).fetchone()
+
+    def has_open_children(self, job):
+        return (
+            self.db.execute(
+                "SELECT 1 FROM jobs WHERE parent=? AND state NOT IN (?,?,?)", (job, *FINAL)
+            ).fetchone()
+            is not None
+        )
+
+    def update_job(self, job, session, state, note=None, artifact=None, *, decision=False):
+        row = self._check_job(job, self._active(session)["project"])
+        if row["state"] in ("approval", "unknown") and self.workflow_owner(job) and not decision:
+            raise ValueError("ワークフローの判定には workflow decide を使ってください。")
         if state not in STATES:
             raise ValueError(f"無効な状態です: {state}")
         if not self.db.execute(
             "SELECT 1 FROM job_sessions WHERE job=? AND session=?", (job, session)
         ).fetchone():
             raise ValueError("先に job attach でセッションを関連付けてください。")
-        if (
-            state in FINAL
-            and self.db.execute(
-                "SELECT 1 FROM jobs WHERE parent=? AND state NOT IN (?,?,?)", (job, *FINAL)
-            ).fetchone()
-        ):
+        if state in FINAL and self.has_open_children(job):
             raise ValueError("未終了の子ジョブがあります。先に子ジョブを確認してください。")
-        return self._record(job, session, "updated", state, note, artifact)
+        return self._record(
+            job, session, "decision" if decision else "updated", state, note, artifact
+        )
