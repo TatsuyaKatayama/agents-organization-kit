@@ -1,0 +1,29 @@
+# Missing consult / delegate edges are denied. The organizer is agokit's secretary.
+topdown:
+  consult: {secretary: [A, B, C, D]}
+bottomup:
+  proposers: [A, B, C, D]
+  consult: {A: [A], B: [B], C: [C], D: [D]}
+  delegate: {A: [B, C, D], B: [A, C, D], C: [A, B, D], D: [A, B, C]}
+peer:
+  consult: {A: [B], B: [C], C: [D], D: [A]}
+  delegate: {secretary: [A, B, C, D]}
+hierarchy:
+  consult: {A: [A, B], C: [C, D]}
+  delegate: {secretary: [A, C]}
+council:
+  consult: {secretary: [A, B, C, D]}
+  decision: {rule: unanimous, voters: [A, B, C, D]}
+procedure:
+  consult: {secretary: [A, B, C, D]}
+  delegate: {secretary: [clerk]}
+  procedures: {secretary: [select], clerk: [unit]}
+output:
+  consult: {secretary: [A, B, C, D, clerk]}
+  artifacts: [selection.json]
+qualified:
+  consult: {secretary: [A, B, C, D, clerk]}
+  skills: {clerk: [comparison]}
+delegated:
+  consult: {secretary: [A, B, C, D, clerk]}
+  decision: {rule: single, delegates: [clerk]}
