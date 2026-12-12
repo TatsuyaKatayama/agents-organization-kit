@@ -25,7 +25,7 @@ class Team:
             raise ValueError("members に役割と配置を指定してください。secretary は予約済みです。")
         for role, target in members.items():
             validate_id(role)
-            Deployment.load(org, target)
+            Deployment.load(org, target, resolve=False)
         roles = {*members, "secretary"}
         proposers = data["proposers"]
         if (
@@ -43,7 +43,7 @@ class Team:
             return org.secretary
         if role not in self.members:
             raise ValueError(f"チームに含まれない役割です: {role}")
-        return Deployment.load(org, self.members[role]).agent
+        return Deployment.load(org, self.members[role], resolve=False).agent
 
 
 def workflow_path(org: Organization, name: str) -> Path:

@@ -24,6 +24,23 @@ def parser():
     init = commands.add_parser("init", help="空のディレクトリに組織を作成")
     init.add_argument("path", type=Path, nargs="?", default=Path("."))
     commands.add_parser("status", help="組織と活動の概要").set_defaults(action="status")
+    releases = commands.add_parser("package", help="チームの配布・更新・復元").add_subparsers(
+        required=True
+    )
+    pack = releases.add_parser("build", help="配布用ZIPを新規作成")
+    pack.add_argument("team")
+    pack.add_argument("output", type=Path)
+    pack.set_defaults(action="package_build")
+    inspect = releases.add_parser("show", help="内容と整合性の検査")
+    inspect.add_argument("archive", type=Path)
+    inspect.set_defaults(action="package_show")
+    install = releases.add_parser("install", help="組織に取り込み")
+    install.add_argument("archive", type=Path)
+    install.add_argument("--update", action="store_true")
+    install.set_defaults(action="package_install")
+    restore = releases.add_parser("restore", help="直前の構成に復元")
+    restore.add_argument("team")
+    restore.set_defaults(action="package_restore")
 
     targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
     targets.add_parser("list", help="配置一覧").set_defaults(action="deployments")
@@ -112,8 +129,20 @@ def run(args):
         with connect(org):
             return result
 
-    org = Organization.load(Path.cwd())
     action = args.pop("action")
+    if action == "package_show":
+        from .packages import unpack
+
+        return unpack(args["archive"].read_bytes())[0]
+    org = Organization.load(Path.cwd())
+    if action.startswith("package_"):
+        from .packages import build, install, restore
+
+        if action == "package_build":
+            return build(org, **args)
+        if action == "package_restore":
+            return restore(org, **args)
+        return install(org, args["archive"].read_bytes(), update=args["update"])
     if action == "deployments":
         return deployments(org)
     if action == "deployment":

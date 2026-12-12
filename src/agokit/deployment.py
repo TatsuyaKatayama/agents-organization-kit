@@ -81,7 +81,7 @@ class Deployment:
         return "\n\n".join(parts)
 
     @classmethod
-    def load(cls, org: Organization, name: str):
+    def load(cls, org: Organization, name: str, *, resolve=True):
         cfg = definition(org, "deployments", name, {"agent", "host", "runtime"})
         if cfg["host"] != "local":
             raise ValueError("現在のホストは local のみ指定できます。")
@@ -103,9 +103,11 @@ class Deployment:
             raise ValueError("command は実行ファイルと引数のリストで指定してください。")
         if not Path(cmd[0]).is_absolute() and Path(cmd[0]).name != cmd[0]:
             raise ValueError("実行ファイルは絶対パスまたは PATH 上の名前で指定してください。")
-        exe = shutil.which(cmd[0])
-        if not exe:
-            raise ValueError(f"実行ファイルが見つかりません: {cmd[0]}")
+        if resolve:
+            exe = shutil.which(cmd[0])
+            if not exe:
+                raise ValueError(f"実行ファイルが見つかりません: {cmd[0]}")
+            cmd = [str(Path(exe).absolute()), *cmd[1:]]
         meta, body = read_markdown(org.root / "agents" / f"{agent}.md")
         if not body:
             raise ValueError(f"{agent}: 指示の本文が必要です。")
@@ -114,7 +116,7 @@ class Deployment:
             name,
             agent,
             runtime,
-            [str(Path(exe).absolute()), *cmd[1:]],
+            cmd,
             instructions,
             skill_texts(org, agent),
         )

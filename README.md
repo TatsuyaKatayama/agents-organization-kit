@@ -3,7 +3,7 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第3段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)の第4段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
@@ -178,6 +178,40 @@ agokit workflow decide 2 accept --by secretary --reason "案件への採用を�
 Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
 実行コマンドはリストの代わりに `command: {windows: [...], linux: [...]}` と指定できます。
 それぞれの OS の CLI が現在のルートからワークスペースを解決します。
+
+## チームの配布・更新
+
+組織内で `agokit package build demo ../demo-v1.zip` を実行します。対象はチーム、配置、
+ランタイム定義、エージェント、依存先を含む共有 SKILL.md です。追加の資料、ワークフロー、
+環境定義、テスト等は `packages/demo.yaml` の `include` に相対パスで列挙します。
+実行バイナリとモデルは同梱しません。配布前にコマンドの絶対パスや設定値を確認してください。
+
+```console
+agokit package show ../demo-v1.zip
+agokit package install ../demo-v1.zip
+agokit package install ../demo-v2.zip --update
+agokit package restore demo
+```
+
+導入先は別の初期化済み組織です。ZIP のファイル一覧、SHA-256、依存関係を検査します。
+検査は提供者の身元を保証しません。導入時に内容を実行しません。
+更新で管理対象から外れたファイルは、他パッケージとの共有やローカルの編集がなければ撤去します。
+導入履歴と一つ前の構成は `.agokit/packages/` に保存します。更新中は他の書き込みを止めてください。
+
+### 講習会チームの変換
+
+本体のリポジトリで、講習会の配布元を指定します。出力先は空の別ディレクトリです。
+
+```console
+python examples/import_workshop.py ../kiro-crew-assets-ocae2026 ../WorkshopOrg
+cd ../WorkshopOrg
+agokit team show openfoam
+agokit package build openfoam ../openfoam.zip
+```
+
+6名の指示と11件の共有スキルを取り込みます。元の Kiro Crew 固有の指示は残るため、
+利用する実行基盤のコマンド、ツール権限、コンテナ、作業場所を実行前に調整してください。
+ツール・環境定義は参照用です。元の利用条件と出典は `licenses/openfoam/` に収録します。
 
 ## 保存と共有
 
