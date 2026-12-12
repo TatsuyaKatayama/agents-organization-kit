@@ -15,6 +15,7 @@ from acp.schema import (
 )
 
 from .deployment import Deployment
+from .environments import require_environment
 from .ledger import connect
 from .organization import Organization
 
@@ -104,6 +105,7 @@ async def ask(
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
     target = Deployment.load(org, deployment)
+    require_environment(org, target)
     workspace = org.workspace(project)
     with connect(org) as ledger:
         session, job = ledger.begin_acp(project, target, task, parent)

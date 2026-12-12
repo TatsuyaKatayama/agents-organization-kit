@@ -31,7 +31,15 @@ description: 判定手順
 合否とその根拠を報告する。
 """,
         "runtimes/echo.yaml": yaml.safe_dump(runtime, allow_unicode=True),
-        "deployments/checker-local.yaml": "agent: checker\nhost: local\nruntime: echo\n",
+        "deployments/checker-local.yaml": "agent: checker\nhost: local\nruntime: echo\nenvironment: local-tools\n",
+        "environments/local-tools.yaml": "tools: [python-version]\n",
+        "tools/python-version.yaml": yaml.safe_dump(
+            {
+                "command": {"windows": ["python", "--version"], "linux": ["python3", "--version"]},
+                "probe": {"windows": ["python", "--version"], "linux": ["python3", "--version"]},
+                "expect": "Python 3.",
+            }
+        ),
         "packages/demo.yaml": """include:
   - workflows/request.py
   - workflows/review.py

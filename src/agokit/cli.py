@@ -20,6 +20,9 @@ def parser():
     cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
     cli.add_argument("--json", action="store_true", help="JSON で出力")
     commands = cli.add_subparsers(required=True)
+    from . import environments
+
+    environments.register(commands)
 
     init = commands.add_parser("init", help="空のディレクトリに組織を作成")
     init.add_argument("path", type=Path, nargs="?", default=Path("."))
@@ -64,6 +67,10 @@ def parser():
     restore.set_defaults(action="package_restore")
 
     targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
+    verify = targets.add_parser("check", help="配置と必要ツールの確認")
+    verify.add_argument("deployment")
+    verify.add_argument("--probe", action="store_true")
+    verify.set_defaults(action="extension", handler=environments.check_deployment)
     targets.add_parser("list", help="配置一覧").set_defaults(action="deployments")
     inspect = targets.add_parser("show", help="起動せずに配置と共有スキルを確認")
     inspect.add_argument("deployment")
@@ -156,6 +163,9 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "extension":
+        handler = args.pop("handler")
+        return handler(org, **args)
     if action.startswith("quality_"):
         from .quality import check_skill, compare, evaluate, impact, report
 
@@ -228,7 +238,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = vars(parser().parse_args(argv))
-    is_test = args.get("action") in ("quality_run", "quality_check")
+    is_test = args.get("action") in ("quality_run", "quality_check", "extension")
     as_json = args.pop("json")
     try:
         result = run(args)
@@ -237,7 +247,7 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False) if as_json else display(result))
-    if is_test and not result["ok"]:
+    if is_test and isinstance(result, dict) and result.get("ok") is False:
         return 1
     if isinstance(result, dict) and "stop_reason" in result and result["stop_reason"] != "end_turn":
         return 1
