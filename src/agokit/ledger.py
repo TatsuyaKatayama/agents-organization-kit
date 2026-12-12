@@ -1,0 +1,215 @@
+"""Local activity records. A CLI invocation is one transaction."""
+
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+
+from .organization import Organization
+
+FINAL = ("completed", "failed", "cancelled")
+STATES = ("pending", "running", "approval", "unknown", *FINAL)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects,
+    agent TEXT NOT NULL, external_id TEXT,
+    opened_at TEXT NOT NULL, closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects,
+    parent INTEGER REFERENCES jobs, title TEXT NOT NULL,
+    state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS job_sessions (
+    job INTEGER REFERENCES jobs, session INTEGER REFERENCES sessions,
+    PRIMARY KEY (job, session)
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, job INTEGER NOT NULL, session INTEGER NOT NULL,
+    kind TEXT NOT NULL, state TEXT NOT NULL, note TEXT, artifact TEXT, at TEXT NOT NULL,
+    FOREIGN KEY (job, session) REFERENCES job_sessions
+);
+CREATE INDEX IF NOT EXISTS events_by_job ON events(job);
+CREATE INDEX IF NOT EXISTS events_by_session ON events(session);
+CREATE INDEX IF NOT EXISTS jobs_by_parent ON jobs(parent);
+"""
+
+
+def now():
+    return datetime.now(UTC).isoformat(timespec="microseconds")
+
+
+@contextmanager
+def connect(org: Organization):
+    folder = org.root / ".agokit"
+    folder.mkdir(exist_ok=True)
+    with closing(sqlite3.connect(folder / "management.db")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        db.executescript(SCHEMA)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            yield Ledger(org, db)
+
+
+class Ledger:
+    def __init__(self, org: Organization, db: sqlite3.Connection):
+        self.org = org
+        self.db = db
+
+    def rows(self, sql, *args):
+        return [dict(r) for r in self.db.execute(sql, args)]
+
+    def status(self):
+        return {
+            "organization": self.org.name,
+            "root": str(self.org.root),
+            "secretary": self.org.secretary,
+            "agents": self.org.agents,
+            "projects": len(self.projects()),
+            "open_sessions": self.db.execute(
+                "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL"
+            ).fetchone()[0],
+            "jobs": dict(self.db.execute("SELECT state, COUNT(*) FROM jobs GROUP BY state")),
+        }
+
+    def projects(self):
+        return self.rows("SELECT * FROM projects ORDER BY id")
+
+    def create_project(self, project):
+        path = self.org.workspace(project)
+        if (
+            path.exists()
+            or self.db.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone()
+        ):
+            raise ValueError(f"案件またはワークスペースが既に存在します: {project}")
+        self.db.execute("INSERT INTO projects VALUES (?,?)", (project, now()))
+        path.mkdir(parents=True)
+        return {"project": project, "workspace": str(path)}
+
+    def sessions(self, project=None):
+        return self.rows(
+            """SELECT s.*, COALESCE(s.closed_at, MAX(e.at), s.opened_at) AS last_activity
+               FROM sessions s LEFT JOIN events e ON e.session=s.id
+               WHERE (? IS NULL OR s.project=?) GROUP BY s.id ORDER BY s.id""",
+            project,
+            project,
+        )
+
+    def open_session(self, project, agent=None, external_id=None):
+        agent = agent or self.org.secretary
+        if agent not in self.org.agents:
+            raise ValueError(f"未登録のエージェントです: {agent}")
+        path = self.org.workspace(project)
+        if not self.db.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():
+            raise ValueError(f"未登録の案件です: {project}")
+        if not path.is_dir():
+            raise ValueError(f"作業場所がありません: {path}")
+        cursor = self.db.execute(
+            "INSERT INTO sessions(project,agent,external_id,opened_at) VALUES (?,?,?,?)",
+            (project, agent, external_id, now()),
+        )
+        return {"id": cursor.lastrowid, "agent": agent, "project": project, "workspace": str(path)}
+
+    def _active(self, session):
+        row = self.db.execute("SELECT * FROM sessions WHERE id=?", (session,)).fetchone()
+        if row is None or row["closed_at"] is not None:
+            raise ValueError(f"セッション {session} は存在しないか終了済みです。")
+        return row
+
+    def close_session(self, session):
+        self._active(session)
+        at = now()
+        self.db.execute("UPDATE sessions SET closed_at=? WHERE id=?", (at, session))
+        return {"id": session, "closed_at": at}
+
+    def jobs(self, project=None, state=None):
+        return self.rows(
+            """SELECT j.*, GROUP_CONCAT(DISTINCT s.agent) AS agents
+               FROM jobs j JOIN job_sessions js ON j.id=js.job JOIN sessions s ON js.session=s.id
+               WHERE (? IS NULL OR j.project=?) AND (? IS NULL OR j.state=?)
+               GROUP BY j.id ORDER BY j.id""",
+            project,
+            project,
+            state,
+            state,
+        )
+
+    def _job(self, job):
+        row = self.db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
+        if row is None:
+            raise ValueError(f"ジョブ {job} は存在しません。")
+        return dict(row)
+
+    def show_job(self, job):
+        result = self._job(job)
+        result["children"] = [
+            r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (job,))
+        ]
+        result["events"] = self.rows(
+            """SELECT e.*, s.agent FROM events e JOIN sessions s ON e.session=s.id
+               WHERE job=? ORDER BY e.id""",
+            job,
+        )
+        return result
+
+    def _check_job(self, job, project):
+        row = self._job(job)
+        if row["project"] != project:
+            raise ValueError("別案件のジョブには関連付けできません。")
+        if row["state"] in FINAL:
+            raise ValueError(f"ジョブ {job} は終了済みです。")
+        return row
+
+    def _record(self, job, session, kind, state, note=None, artifact=None):
+        at = now()
+        self.db.execute("UPDATE jobs SET state=?, updated_at=? WHERE id=?", (state, at, job))
+        self.db.execute(
+            """INSERT INTO events(job,session,kind,state,note,artifact,at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (job, session, kind, state, note, artifact, at),
+        )
+        return self._job(job)
+
+    def create_job(self, title, session, parent=None):
+        project = self._active(session)["project"]
+        if not title.strip():
+            raise ValueError("ジョブ名を指定してください。")
+        if parent is not None:
+            self._check_job(parent, project)
+        at = now()
+        cursor = self.db.execute(
+            """INSERT INTO jobs(project,parent,title,state,created_at,updated_at)
+               VALUES (?,?,?,'pending',?,?)""",
+            (project, parent, title.strip(), at, at),
+        )
+        job = cursor.lastrowid
+        self.db.execute("INSERT INTO job_sessions VALUES (?,?)", (job, session))
+        return self._record(job, session, "created", "pending")
+
+    def attach(self, job, session):
+        row = self._check_job(job, self._active(session)["project"])
+        cursor = self.db.execute("INSERT OR IGNORE INTO job_sessions VALUES (?,?)", (job, session))
+        if cursor.rowcount == 0:
+            return row
+        return self._record(job, session, "attached", row["state"])
+
+    def update_job(self, job, session, state, note=None, artifact=None):
+        self._check_job(job, self._active(session)["project"])
+        if state not in STATES:
+            raise ValueError(f"無効な状態です: {state}")
+        if not self.db.execute(
+            "SELECT 1 FROM job_sessions WHERE job=? AND session=?", (job, session)
+        ).fetchone():
+            raise ValueError("先に job attach でセッションを関連付けてください。")
+        if (
+            state in FINAL
+            and self.db.execute(
+                "SELECT 1 FROM jobs WHERE parent=? AND state NOT IN (?,?,?)", (job, *FINAL)
+            ).fetchone()
+        ):
+            raise ValueError("未終了の子ジョブがあります。先に子ジョブを確認してください。")
+        return self._record(job, session, "updated", state, note, artifact)
