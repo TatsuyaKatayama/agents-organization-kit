@@ -10,3 +10,4 @@ dist/
 .agokit/
 .env
 /tests/integration/card_game/runs/
+/tests/live/runs/
