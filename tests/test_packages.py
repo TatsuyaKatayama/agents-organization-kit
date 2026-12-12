@@ -25,7 +25,8 @@ class DistributionTest(OrganizationCase):
         keys = self.info["files"]
         self.assertIn("workflows/request.py", keys)
         self.assertIn(self.skill.as_posix(), keys)
-        self.assertEqual(len(keys), 8)
+        self.assertIn("tests/demo.yaml", keys)
+        self.assertEqual(len(keys), 10)
         self.assertNotIn("agents/secretary.md", keys)
         self.assertNotIn(".agokit/management.db", keys)
         self.run_cli("package", "build", "demo", str(self.two))

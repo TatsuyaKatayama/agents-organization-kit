@@ -32,7 +32,26 @@ description: 判定手順
 """,
         "runtimes/echo.yaml": yaml.safe_dump(runtime, allow_unicode=True),
         "deployments/checker-local.yaml": "agent: checker\nhost: local\nruntime: echo\n",
-        "packages/demo.yaml": "include: [workflows/request.py, workflows/review.py]\n",
+        "packages/demo.yaml": """include:
+  - workflows/request.py
+  - workflows/review.py
+  - workflows/contract.py
+  - tests/demo.yaml
+""",
+        "tests/demo.yaml": """variants:
+  team: contract
+cases:
+  handoff:
+    input: "確認を依頼します"
+    expected: "OK"
+""",
+        "workflows/contract.py": """async def run(ctx, task):
+    child = await ctx.run("review", task)
+    answer = child["response"]
+    ok = "合否とその根拠" in answer and "agokit-management" not in answer
+    ctx.review(child["job"], ok, "必要な手順と未指定スキルの混入を検査")
+    return "OK" if ok else "NG"
+""",
         "teams/demo.yaml": """members:
   reviewer: checker-local
 proposers: [secretary, reviewer]

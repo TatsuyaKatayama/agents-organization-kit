@@ -79,8 +79,17 @@ class Context:
             timeout=timeout,
         )
 
-    async def run(self, name, task):
-        return await _execute(self, name, task)
+    async def run(self, name, task, *, role=None):
+        if role is None or role == self.role:
+            return await _execute(self, name, task)
+        agent = self.team.agent(self.org, role)
+        with connect(self.org) as db:
+            sid = db.open_session(self.project, agent)["id"]
+        try:
+            return await _execute(replace(self, role=role, session=sid), name, task)
+        finally:
+            with connect(self.org) as db:
+                db.close_session(sid)
 
     def note(self, text, artifact=None):
         with connect(self.org) as db:
