@@ -1,0 +1,207 @@
+"""Create user-owned definitions. Generating a workflow never executes Python."""
+
+import argparse
+import ast
+from importlib.resources import files
+
+import yaml
+
+from .deployment import Deployment, command, environment, skill_texts
+from .organization import validate_id
+from .workflows import Team, workflow_path
+
+
+def create(org, folder, name, text, extension="yaml"):
+    directory = org.root / folder
+    if directory.resolve() != directory:
+        raise ValueError(f"定義の保存先がリンクです: {folder}")
+    directory.mkdir(exist_ok=True)
+    path = directory / f"{validate_id(name)}.{extension}"
+    if any(other.name.casefold() == path.name.casefold() for other in directory.iterdir()):
+        raise ValueError(f"登録済みです: {path.name}")
+    with path.open("x", encoding="utf-8") as out:
+        out.write(text)
+    return {"name": name, "file": path.relative_to(org.root).as_posix()}
+
+
+def config(org, folder, name, data):
+    return create(org, folder, name, yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+
+
+def agent_show(org, name):
+    if name not in org.agents:
+        raise ValueError(f"未登録の担当者です: {name}")
+    targets = []
+    for path in sorted((org.root / "deployments").glob("*.yaml")):
+        if Deployment.load(org, path.stem, resolve=False).agent == name:
+            targets.append(path.stem)
+    return {
+        "agent": name,
+        "skills": list(skill_texts(org, name)),
+        "deployments": targets,
+        "file": f"agents/{name}.md",
+    }
+
+
+def agent_add(org, name, instructions, skills):
+    if not instructions.strip():
+        raise ValueError("指示の本文が必要です。")
+    for key in skills:
+        validate_id(key)
+    # Resolve the full graph before creating a file that could break organization loading.
+    from dataclasses import replace
+
+    candidate = replace(org, agents={**org.agents, name: skills})
+    skill_texts(candidate, name)
+    header = yaml.safe_dump({"id": validate_id(name), "skills": list(dict.fromkeys(skills))})
+    return create(org, "agents", name, f"---\n{header}---\n\n{instructions.strip()}\n", "md")
+
+
+def runtime_add(org, name, argv):
+    command(argv, resolve=False)
+    return config(org, "runtimes", name, {"protocol": "acp", "transport": "stdio", "command": argv})
+
+
+def skill_add(org, name, instructions):
+    if not instructions.strip():
+        raise ValueError("共有手順の本文が必要です。")
+    parent = org.root / "skills"
+    parent.mkdir(exist_ok=True)
+    if parent.resolve() != parent or any(
+        p.name.casefold() == name.casefold() for p in parent.iterdir()
+    ):
+        raise ValueError("共有領域がリンクまたは既存のスキル名です。")
+    folder = parent / validate_id(name)
+    folder.mkdir()
+    header = yaml.safe_dump(
+        {"name": name, "description": instructions.strip().splitlines()[0]}, allow_unicode=True
+    )
+    with (folder / "SKILL.md").open("x", encoding="utf-8") as file:
+        file.write(f"---\n{header}---\n\n{instructions.strip()}\n")
+    return {"name": name, "file": f"skills/{name}/SKILL.md"}
+
+
+def deployment_add(org, name, agent, runtime, env=None):
+    if agent not in org.agents:
+        raise ValueError(f"未登録の担当者です: {agent}")
+    from .deployment import definition
+
+    spec = definition(org, "runtimes", runtime, {"protocol", "transport", "command"})
+    if spec["protocol"] != "acp" or spec["transport"] != "stdio":
+        raise ValueError("ACP stdio の定義を指定してください。")
+    command(spec["command"], False)
+    data = {"agent": agent, "runtime": runtime, "host": "local"}
+    if env:
+        environment(org, env)
+        data["environment"] = env
+    return config(org, "deployments", name, data)
+
+
+def team_add(org, name, member, proposer, approver):
+    members = {}
+    for pair in member:
+        role, _, deployment = pair.partition("=")
+        if validate_id(role) in members or role == "secretary":
+            raise ValueError("役割名の重複または予約名です。")
+        Deployment.load(org, deployment, resolve=False)
+        members[role] = deployment
+    proposer = proposer or ["secretary"]
+    if not {*proposer, approver} <= {*members, "secretary"}:
+        raise ValueError("起案者と決裁者は登録した役割から選んでください。")
+    return config(
+        org, "teams", name, {"members": members, "proposers": proposer, "approver": approver}
+    )
+
+
+def workflow_check(org, name):
+    path = workflow_path(org, name)
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        tree = ast.parse(text, filename=str(path))
+        compile(tree, str(path), "exec")
+    except SyntaxError as exc:
+        raise ValueError(f"{path.name}:{exc.lineno}: {exc.msg}") from exc
+    functions = [
+        node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "run"
+    ]
+    if len(functions) != 1 or len(functions[0].args.args) != 2:
+        raise ValueError("async def run(ctx, task) が必要です。")
+    return {"name": name, "ok": True, "file": str(path)}
+
+
+def workflow_create(org, name, team, steps):
+    group = Team.load(org, team)
+    lines = [
+        f'"""Generated for {team}. Review the responses before deciding."""',
+        "",
+        "async def run(ctx, task):",
+        "    text = task",
+    ]
+    for step in steps:
+        if step.startswith("@"):
+            sub = validate_id(step[1:])
+            workflow_check(org, sub)
+            lines.append(f"    reply = await ctx.run({sub!r}, text)")
+        else:
+            if step not in group.members:
+                raise ValueError(f"チームに存在しない役割です: {step}")
+            lines.append(f"    reply = await ctx.consult({step!r}, text)")
+        lines.extend(
+            [
+                '    if reply["state"] != "approval":',
+                '        raise ValueError("担当者の応答を確認できません。")',
+                '    text = reply["response"]',
+            ]
+        )
+    lines.append("    return text")
+    source = "\n".join(lines) + "\n"
+    compile(source, name, "exec")
+    return create(org, "workflows", name, source, "py")
+
+
+def guide(org):
+    return {
+        "skill": "agokit-management",
+        "instructions": (files("agokit") / "templates" / "management.md").read_text(
+            encoding="utf-8"
+        ),
+    }
+
+
+def register(commands, targets, teams, flows):
+    commands.add_parser("guide", help="現行版の秘書用手順を表示").set_defaults(
+        action="extension", handler=guide
+    )
+    agents = commands.add_parser("agent", help="担当者の管理").add_subparsers(required=True)
+    runtimes = commands.add_parser("runtime", help="実行基盤の登録").add_subparsers(required=True)
+
+    def sub(group, verb, handler):
+        p = group.add_parser(verb)
+        p.add_argument("name")
+        p.set_defaults(action="extension", handler=handler)
+        return p
+
+    sub(agents, "show", agent_show)
+    skills = commands.add_parser("skill", help="共有スキルの管理").add_subparsers(required=True)
+    sub(skills, "add", skill_add).add_argument("--instructions", required=True)
+    a = sub(agents, "add", agent_add)
+    a.add_argument("--instructions", required=True)
+    a.add_argument("--skill", dest="skills", action="append", default=[])
+    r = sub(runtimes, "add", runtime_add)
+    r.add_argument("--command", dest="argv", nargs=argparse.REMAINDER, required=True)
+    d = sub(targets, "add", deployment_add)
+    d.add_argument("--agent", required=True)
+    d.add_argument("--runtime", required=True)
+    d.add_argument("--environment", dest="env")
+    t = sub(teams, "add", team_add)
+    t.add_argument("--member", action="append", required=True)
+    t.add_argument("--proposer", action="append")
+    t.add_argument("--approver", default="secretary")
+    w = sub(flows, "create", workflow_create)
+    w.add_argument("--team", required=True)
+    w.add_argument("--step", dest="steps", action="append", required=True)
+    sub(flows, "check", workflow_check)
+    from .environments import inventory
+
+    for group, folder in [(runtimes, "runtimes"), (agents, "agents"), (skills, "skills")]:
+        group.add_parser("list").set_defaults(action="extension", handler=inventory, folder=folder)

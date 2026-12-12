@@ -123,6 +123,10 @@ def run_tool(org, deployment, tool, project, timeout=120, parent=None):
 
 
 def inventory(org, folder):
+    if folder == "skills":
+        return [{"name": p.parent.name} for p in sorted((org.root / "skills").glob("*/SKILL.md"))]
+    if folder == "agents":
+        return [{"name": name, "skills": skills} for name, skills in org.agents.items()]
     return [{"name": p.stem} for p in sorted((org.root / folder).glob("*.yaml"))]
 
 

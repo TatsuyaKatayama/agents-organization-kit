@@ -20,7 +20,7 @@ def parser():
     cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
     cli.add_argument("--json", action="store_true", help="JSON で出力")
     commands = cli.add_subparsers(required=True)
-    from . import environments
+    from . import authoring, environments
 
     environments.register(commands)
 
@@ -92,6 +92,7 @@ def parser():
         required=True
     )
     flows.add_parser("list").set_defaults(action="workflows")
+    authoring.register(commands, targets, teams, flows)
     start = flows.add_parser("run", help="信頼できる組織の Python コードを実行")
     start.add_argument("name")
     start.add_argument("task")
