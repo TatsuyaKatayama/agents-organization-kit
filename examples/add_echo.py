@@ -32,6 +32,7 @@ description: 判定手順
 """,
         "runtimes/echo.yaml": yaml.safe_dump(runtime, allow_unicode=True),
         "deployments/checker-local.yaml": "agent: checker\nhost: local\nruntime: echo\n",
+        "packages/demo.yaml": "include: [workflows/request.py, workflows/review.py]\n",
         "teams/demo.yaml": """members:
   reviewer: checker-local
 proposers: [secretary, reviewer]

@@ -38,6 +38,7 @@ def initialize(path: Path) -> dict:
         "deployments",
         "workflows",
         "tests",
+        "packages",
         "workspaces",
     ):
         (root / name).mkdir(parents=True)
