@@ -3,7 +3,7 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)に続く第7段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)の第8段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
@@ -149,6 +149,30 @@ agokit job attach 1 --session 2
 agokit job update 1 completed --session 2 --note "応答と共有スキルを確認済み"
 agokit session close 2
 ```
+
+## セッションの再開と利用量
+
+```console
+agokit session list --project demo
+agokit session resume 1 "先ほどの判定の根拠を説明してください"
+agokit --json usage --session 1
+agokit usage --project demo --agent checker
+```
+
+終了済み ACP セッションの最新の内部 ID を使います。プロセスを起動し直し、接続先が対応する
+`session/resume` または `session/load` を利用します。案件、作業ディレクトリ、配置と
+構成のハッシュを確認します。各ターンは別ジョブ・別の内部セッションとして記録し、
+外部 ID は維持します。再開は前のジョブの完了判定を変更しません。
+
+復元非対応のデモ、旧版の履歴、構成変更後は
+`agokit session resume 1 "次の依頼" --handoff "確認済みの条件"` で明示的に新規セッションへ
+引き継げます。共有するのは新しい構成の指示と要約、今回の依頼です。秘書アプリ自身の会話は対象外です。
+
+利用量は第8段階から記録します。`tokens` は報告されたターン別値の合計、`context` は各ターンの
+直近のコンテキスト使用量と上限です。`session_costs` は各系列で最後に報告された累計費用を
+通貨ごとに加算します。未報告は JSON の null で、合計には含みません。
+`turns_with_tokens` と `sessions_with_cost` で報告件数も確認してください。
+試験の比較でも構成ごとの集計を表示します。利用料金の見積もりや請求確定は行いません。
 
 ## ツール・実行環境・配置
 

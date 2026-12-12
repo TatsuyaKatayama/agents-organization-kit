@@ -9,6 +9,7 @@ from .deployment import Deployment, definition, skill_texts
 from .ledger import connect, now
 from .organization import validate_id
 from .packages import assets, manifest
+from .usage import summarize
 from .workflows import Team, decide, run_workflow, workflow_path
 
 
@@ -91,6 +92,12 @@ def report(org, run):
                GROUP BY t.project ORDER BY t.variant,t.scenario,t.attempt""",
             run,
         )
+        turns = ledger.rows(
+            """SELECT t.root,t.usage,r.variant FROM acp_turns t
+               JOIN sessions s ON s.id=t.session JOIN trials r ON s.project=r.project
+               WHERE r.run=? ORDER BY t.session""",
+            run,
+        )
     summary = {}
     for trial in rows:
         stats = summary.setdefault(
@@ -107,8 +114,11 @@ def report(org, run):
         stats["trials"] += 1
         for key in ("passed", "seconds", "jobs", "consultations", "rejections"):
             stats[key] += trial[key]
-    for stats in summary.values():
+    for variant, stats in summary.items():
         stats["seconds"] = round(stats["seconds"], 6)
+        usage = summarize([t for t in turns if t["variant"] == variant])
+        usage.pop("turns")
+        stats["usage"] = usage
     return {
         **dict(row),
         "ok": len(rows) == row["planned"] and all(t["passed"] for t in rows),

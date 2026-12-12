@@ -1,0 +1,121 @@
+"""Track ACP continuations and distinguish per-turn usage from cumulative snapshots."""
+
+import json
+from decimal import Decimal
+
+from .ledger import connect
+
+
+def source_info(db, source):
+    row = db.db.execute(
+        """SELECT s.*,a.deployment,a.revision,t.workspace,t.root FROM sessions s
+           JOIN acp_runs a ON a.session=s.id LEFT JOIN acp_turns t ON t.session=s.id
+           WHERE s.id=?""",
+        (source,),
+    ).fetchone()
+    if not row or not row["closed_at"]:
+        raise ValueError("終了した ACP セッションの内部 ID が必要です。")
+    return row
+
+
+def begin(db, deployment, project, task, parent, source, handoff):
+    root = None
+    external = None
+    workspace = str(db.org.workspace(project))
+    if source is not None:
+        old = source_info(db, source)
+        if (
+            old["agent"] != deployment.agent
+            or old["deployment"] != deployment.name
+            or old["project"] != project
+        ):
+            raise ValueError("元の案件または担当者と一致しません。")
+        if handoff is None:
+            external = old["external_id"]
+            root = old["root"]
+            if (
+                not external
+                or not root
+                or workspace != old["workspace"]
+                or deployment.summary()["revision"] != old["revision"]
+            ):
+                raise ValueError(
+                    "外部ID・作業場所・構成の版を確認できません。要約による引き継ぎには --handoff を使います。"
+                )
+            newer = db.db.execute(
+                """SELECT s.id FROM acp_turns t JOIN sessions s ON t.session=s.id
+                   WHERE t.root=? AND s.id>? AND (s.external_id IS NOT NULL OR s.closed_at IS NULL)
+                   ORDER BY s.id DESC LIMIT 1""",
+                (root, source),
+            ).fetchone()
+            if newer:
+                raise ValueError(f"継続先のセッション {newer[0]} を確認してください。")
+        elif not handoff.strip():
+            raise ValueError("引き継ぎ要約を指定してください。")
+    session, job = db.begin_acp(project, deployment, task, parent)
+    mode = "restore" if external else "handoff" if handoff else "new"
+    db.db.execute(
+        "INSERT INTO acp_turns(session,job,source,root,workspace,mode) VALUES (?,?,?,?,?,?)",
+        (session, job, source, root or session, workspace, mode),
+    )
+    return session, job, external, mode
+
+
+def save(db, session, mode, usage):
+    db.db.execute(
+        "UPDATE acp_turns SET mode=?,usage=? WHERE session=?", (mode, json.dumps(usage), session)
+    )
+
+
+def report(org, project=None, agent=None, session=None):
+    with connect(org) as db:
+        root = None
+        if session is not None:
+            found = db.db.execute(
+                "SELECT root FROM acp_turns WHERE session=?", (session,)
+            ).fetchone()
+            if not found:
+                raise ValueError("対象の ACP 利用記録がありません。")
+            root = found[0]
+        turns = db.rows(
+            """SELECT t.session,t.root,t.job,t.mode,t.usage,s.agent,s.project
+               FROM acp_turns t JOIN sessions s ON s.id=t.session
+               WHERE (? IS NULL OR project=?) AND (? IS NULL OR agent=?)
+               AND (? IS NULL OR root=?) ORDER BY t.session""",
+            project,
+            project,
+            agent,
+            agent,
+            root,
+            root,
+        )
+    return summarize(turns)
+
+
+def summarize(turns):
+    totals = {}
+    snapshots = {}
+    reported = 0
+    for turn in turns:
+        info = json.loads(turn.pop("usage") or "{}")
+        turn.update(info)
+        if info.get("tokens") is not None:
+            reported += 1
+            for key, value in info["tokens"].items():
+                if value is not None:
+                    totals[key] = totals.get(key, 0) + value
+        cost = info.get("cost")
+        if cost:
+            snapshots[turn["root"], cost["currency"]] = Decimal(str(cost["amount"]))
+    costs = {}
+    for (_, currency), amount in snapshots.items():
+        costs[currency] = costs.get(currency, Decimal(0)) + amount
+    return {
+        "turn_count": len(turns),
+        "turns_with_tokens": reported,
+        "sessions_with_cost": len({root for root, currency in snapshots}),
+        "session_count": len({t["root"] for t in turns}),
+        "tokens": totals or None,
+        "session_costs": {key: str(value) for key, value in costs.items()} or None,
+        "turns": turns,
+    }

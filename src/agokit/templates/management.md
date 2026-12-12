@@ -50,6 +50,15 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
    `job attach` で関連付け、成果を確認してから `job update` で判定を記録する。
 4. 状態が unknown の場合は結果を確認するまで再実行しない。
 
+## セッション継続と利用量
+
+案件を確認して `agokit session list --project demo` の最新の内部 ID を使う。
+`agokit session resume 1 "続きの依頼"` で同じ外部セッションを復元する。
+復元できない場合に限り、共有してよい事実を要約して
+`agokit session resume 1 "次の依頼" --handoff "引き継ぎ要約"` で新しい文脈を開始する。
+この場合は以前の会話を復元したとは報告しない。利用量は `agokit --json usage --session 1` で
+取得し、報告のない費用やトークン数は不明と伝える。
+
 ## チームとワークフロー
 
 `agokit team list` と `agokit workflow list` で候補を確認する。

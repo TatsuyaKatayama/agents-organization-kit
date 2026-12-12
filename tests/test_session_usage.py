@@ -1,0 +1,68 @@
+import sys
+from pathlib import Path
+
+import yaml
+from test_cli import OrganizationCase
+
+from examples.add_echo import add_echo
+
+
+class ContinuationTest(OrganizationCase):
+    def setUp(self):
+        super().setUp()
+        self.run_cli("project", "create", "one")
+        add_echo(self.root)
+
+    def first(self, mode):
+        self.runtime(mode)
+        return self.run_cli("ask", "checker-local", "初回", "--project", "one")
+
+    def runtime(self, mode):
+        cmd = [sys.executable, str(Path(__file__).with_name("session_agent.py").resolve()), mode]
+        config = {"protocol": "acp", "transport": "stdio", "command": cmd}
+        Path("runtimes/echo.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    def resume(self, *extra, error=False):
+        return self.run_cli("session", "resume", "1", "続き", *extra, error=error)
+
+    def test_resume_accounting(self):
+        self.first("resume")
+        reply = self.resume()
+        self.assertEqual(reply["mode"], "resume")
+        self.assertEqual(reply["response"], "restored")
+        self.assertIn("継続先", self.resume(error=True))
+        usage = self.run_cli("usage", "--session", "2")
+        self.assertEqual(usage["tokens"]["total_tokens"], 20)
+        self.assertEqual(usage["session_costs"], {"USD": "0.3"})
+        self.assertEqual(usage["turns"][1]["context"], {"used": 100, "size": 500})
+        self.assertEqual(usage["turns_with_tokens"], 2)
+        self.assertEqual(self.run_cli("usage", "--agent", "other")["turn_count"], 0)
+
+    def test_load_filters_replay(self):
+        self.first("load")
+        result = self.resume()
+        self.assertEqual(result["mode"], "load")
+        self.assertEqual(result["response"], "restored")
+        self.assertEqual(result["source"], 1)
+
+    def test_unsupported_requires_explicit_handoff(self):
+        self.first("none")
+        self.assertIn("--handoff", self.resume(error=True))
+        response = self.resume("--handoff", "引き継ぎ用の条件")
+        self.assertIn("引き継ぎ用の条件", response["response"])
+        self.assertEqual(response["mode"], "handoff")
+        self.assertEqual(self.run_cli("usage", "--session", "3")["turn_count"], 1)
+        self.assertEqual(self.run_cli("usage", "--project", "one")["session_costs"], {"USD": "0.4"})
+
+    def test_drift_blocks_resume(self):
+        self.first("resume")
+        self.runtime("load")
+        self.assertIn("構成", self.resume(error=True))
+        self.assertEqual(len(self.run_cli("session", "list")), 1)
+
+    def test_no_usage_not_zero(self):
+        self.run_cli("ask", "checker-local", "初回", "--project", "one")
+        data = self.run_cli("usage")
+        self.assertIsNone(data["session_costs"])
+        self.assertIsNone(data["tokens"])
+        self.assertEqual(data["turns_with_tokens"], 0)

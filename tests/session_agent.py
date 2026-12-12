@@ -1,0 +1,65 @@
+"""Tiny ACP peer for restoration tests. Reports deliberately synthetic token and price data."""
+
+import json
+import sys
+
+
+def emit(message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+
+def update(data):
+    emit({"method": "session/update", "params": {"sessionId": "example", "update": data}})
+
+
+def text(value):
+    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": value}})
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    mode = sys.argv[1]
+    resumed = False
+    for line in sys.stdin:
+        req = json.loads(line)
+        method = req["method"]
+        if method == "initialize":
+            caps = {
+                "resume": {"sessionCapabilities": {"resume": {}}},
+                "load": {"loadSession": True},
+                "none": {},
+            }
+            result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
+        elif method == "session/new":
+            result = {"sessionId": "example"}
+        elif method in ("session/load", "session/resume"):
+            assert req["params"]["sessionId"] == "example"
+            resumed = True
+            if method == "session/load":
+                text("old-message")
+            result = {}
+        elif method == "session/prompt":
+            message = req["params"]["prompt"][0]["text"]
+            if resumed and "# 担当" in message:
+                raise ValueError("duplicate instructions")
+            text("restored" if resumed else message)
+            for cost in [0.1, 0.3 if resumed else 0.2]:
+                update(
+                    {
+                        "sessionUpdate": "usage_update",
+                        "used": 100,
+                        "size": 500,
+                        "cost": {"currency": "USD", "amount": cost},
+                    }
+                )
+            result = {
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 8, "outputTokens": 2, "totalTokens": 10},
+            }
+        else:
+            continue
+        emit({"id": req["id"], "result": result})
+
+
+if __name__ == "__main__":
+    main()

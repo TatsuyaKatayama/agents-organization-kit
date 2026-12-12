@@ -12,8 +12,10 @@ from acp.schema import (
     DeniedOutcome,
     RequestPermissionResponse,
     TextContentBlock,
+    UsageUpdate,
 )
 
+from . import usage
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -48,6 +50,9 @@ class ActivityClient:
         self.external_id = None
         self.chunks = []
         self.previous = None
+        self.usage = {}
+        self.mode = "new"
+        self.restore_id = None
 
     async def auth_status_update(self, state, **kwargs):
         self.record("auth_status_update")
@@ -65,6 +70,10 @@ class ActivityClient:
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
+        if isinstance(update, UsageUpdate):
+            self.usage["context"] = {"used": update.used, "size": update.size}
+            if update.cost is not None:
+                self.usage["cost"] = update.cost.model_dump(include={"amount", "currency"})
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             self.chunks.append(update.content.text)
         # Keep update types, never raw reasoning, tool data or response text.
@@ -84,14 +93,54 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
         if info.protocol_version != PROTOCOL_VERSION:
             raise ValueError("ACP のバージョンが一致しません。")
-        session = await conn.new_session(cwd=str(cwd), mcp_servers=[])
-        client.external_id = session.session_id
+        if client.restore_id:
+            caps = info.agent_capabilities
+            args = {"cwd": str(cwd), "session_id": client.restore_id, "mcp_servers": []}
+            # Replay notifications from load_session must not become the answer.
+            if caps.session_capabilities and caps.session_capabilities.resume is not None:
+                client.mode = "resume"
+                await conn.resume_session(**args)
+            elif caps.load_session:
+                client.mode = "load"
+                await conn.load_session(**args)
+            else:
+                raise RestoreUnsupported(
+                    "この接続先は履歴復元に未対応です。--handoff で要約を渡せます。"
+                )
+            client.external_id = client.restore_id
+            prompt = task
+        else:
+            session = await conn.new_session(cwd=str(cwd), mcp_servers=[])
+            client.external_id = session.session_id
+            prompt = deployment.prompt(task)
         with connect(client.org) as ledger:
             ledger.bind_acp(client.session, client.external_id)
         result = await conn.prompt(
-            session_id=session.session_id, prompt=[TextContentBlock(text=deployment.prompt(task))]
+            session_id=client.external_id, prompt=[TextContentBlock(text=prompt)]
         )
+        if result.usage is not None:
+            client.usage["tokens"] = result.usage.model_dump(
+                exclude={"field_meta"}, exclude_none=True
+            )
         return result.stop_reason
+
+
+class RestoreUnsupported(ValueError):
+    pass
+
+
+async def resume_session(org, source, task, timeout=120, handoff=None):
+    with connect(org) as ledger:
+        old = usage.source_info(ledger, source)
+    return await ask(
+        org,
+        old["deployment"],
+        old["project"],
+        task,
+        timeout=timeout,
+        source=source,
+        handoff=handoff,
+    )
 
 
 async def ask(
@@ -101,6 +150,9 @@ async def ask(
     task: str,
     parent: int | None = None,
     timeout: int = 120,
+    *,
+    source: int | None = None,
+    handoff: str | None = None,
 ):
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
@@ -108,27 +160,45 @@ async def ask(
     require_environment(org, target)
     workspace = org.workspace(project)
     with connect(org) as ledger:
-        session, job = ledger.begin_acp(project, target, task, parent)
+        session, job, external, mode = usage.begin(
+            ledger, target, project, task, parent, source, handoff
+        )
     client = ActivityClient(org, session, job)
+    client.restore_id = external
+    client.mode = mode
+    if handoff:
+        task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
     state, reason = "unknown", "interrupted"
     try:
         with codex_notifications():
             async with asyncio.timeout(timeout):
                 reason = await turn(client, target, workspace, task)
         state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
+    except RestoreUnsupported:
+        state, reason = "failed", "unsupported"
+        raise
     except TimeoutError as exc:
         reason = "timeout"
         raise ValueError(f"ジョブ {job}: {timeout}秒で時間切れ。実行結果は未確認です。") from exc
     except Exception as exc:
         reason = type(exc).__name__
         state = "failed" if client.external_id is None else "unknown"
-        raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。") from exc
+        tip = (
+            " 復元できない場合は --handoff で要約を渡せます。"
+            if external and not client.external_id
+            else ""
+        )
+        raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
     finally:
         with connect(org) as ledger:
+            usage.save(ledger, session, client.mode, client.usage)
             row = ledger.end_acp(job, session, reason, state)
     return {
         "job": job,
         "session": session,
+        "source": source,
+        "mode": client.mode,
+        "usage": client.usage,
         "external_id": client.external_id,
         "state": row["state"],
         "stop_reason": reason,
