@@ -51,7 +51,10 @@ def convert(source: Path, root: Path):
         meta = {"id": name, "description": agent["description"], "skills": selected}
         header = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False)
         write(f"agents/{name}.md", f"---\n{header}---\n\n{agent['prompt']}\n")
-        config(f"deployments/{name}.yaml", {"agent": name, "host": "local", "runtime": "workshop"})
+        config(
+            f"deployments/{name}.yaml",
+            {"agent": name, "host": "local", "runtime": "workshop", "environment": "workshop"},
+        )
         members[role] = name
         tool_file = f"tools/{name}.yaml"
         config(
@@ -88,12 +91,20 @@ def convert(source: Path, root: Path):
     config(
         "environments/workshop.yaml",
         {
-            "reference": "skills/openfoam-env-and-case/SKILL.md",
-            "visualization": "skills/paraview-docker/SKILL.md",
-            "tools": ["OpenFOAM", "foamlib", "ParaView", "Docker"],
+            "description": "OpenFOAM・ParaView の講習用 Docker イメージ",
+            "tools": ["workshop-image"],
         },
     )
     extra.append("environments/workshop.yaml")
+    inspect = [
+        "docker",
+        "image",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        "opencae-workshop2026-env/cfd-tools:of2606-r2",
+    ]
+    config("tools/workshop-image.yaml", {"command": inspect, "probe": inspect, "expect": "sha256:"})
     for license_name in ("LICENSE", "LICENSE.md"):
         name = f"licenses/openfoam/{license_name}"
         write(name, (source / license_name).read_text(encoding="utf-8-sig"))

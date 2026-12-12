@@ -95,6 +95,15 @@ class Context:
         with connect(self.org) as db:
             db.update_job(self.job, self.session, "running", note=text, artifact=artifact)
 
+    def tool(self, name, timeout=120):
+        from .environments import run_tool
+
+        if self.role not in self.team.members:
+            raise ValueError("業務ツールには配置済みの担当者が必要です。")
+        return run_tool(
+            self.org, self.team.members[self.role], name, self.project, timeout, self.job
+        )
+
     def review(self, child, accepted, reason):
         """Record a decision by the current role, never by the requested worker."""
         return decide(self.org, child, self.role, accepted, reason, parent=self.job)

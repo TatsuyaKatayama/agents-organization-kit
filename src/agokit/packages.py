@@ -56,6 +56,9 @@ def assets(org, team):
         )
         for skill in dep.skills:
             names.add(f"skills/{skill}/SKILL.md")
+        if dep.environment:
+            names.add(f"environments/{dep.environment['name']}.yaml")
+            names.update(f"tools/{key}.yaml" for key in dep.environment["tools"])
     spec = f"packages/{team}.yaml"
     if (org.root / spec).is_file():
         names.add(spec)

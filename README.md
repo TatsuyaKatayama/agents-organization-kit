@@ -3,7 +3,7 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第4段階です。秘書からローカルの担当者に
+現在は[基本設計](docs/設計書.md)の第5段階です。秘書からローカルの担当者に
 ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
@@ -150,6 +150,28 @@ agokit job update 1 completed --session 2 --note "応答と共有スキルを確
 agokit session close 2
 ```
 
+## ツール・実行環境・配置
+
+配置の任意項目 `environment: local-tools` は `environments/local-tools.yaml` を指します。
+その `tools: [python-version]` には利用できるツールの ID を列挙します。任意の
+`platforms: [windows, linux]` で対象 OS を絞れます。例の組織で以下を試せます。
+
+```console
+agokit environment list
+agokit tool list
+agokit deployment check checker-local
+agokit environment check local-tools --probe
+agokit tool run checker-local python-version --project demo
+```
+
+`tools/<ID>.yaml` の `command` はランタイムと同形式の固定コマンドです。確認用の
+`probe` と、その出力に必要な文字列 `expect` も指定できます。通常の配置確認と ACP 起動前は
+OS と実行ファイルを検査します。`--probe` とツール実行時は確認コマンドを組織ルートで実行します。
+業務コマンドは案件フォルダーで実行し、終了結果をジョブとして記録します。標準出力と標準エラーは
+先頭64 KiB まで返します。ワークフローでは配置済みの役割から `ctx.tool("python-version")`
+で呼び出せます。この許可リストの適用先は agokit 経由のツール実行です。外部製品のツール制限は
+各実行基盤でも設定してください。信頼済みの定義だけを使用します。
+
 ## チームと入れ子のワークフロー
 
 上のデモを作成した組織で、以下を試せます。以前のバージョンで作成したデモには新しい定義が
@@ -220,7 +242,8 @@ agokit package build openfoam ../openfoam.zip
 
 6名の指示と11件の共有スキルを取り込みます。元の Kiro Crew 固有の指示は残るため、
 利用する実行基盤のコマンド、ツール権限、コンテナ、作業場所を実行前に調整してください。
-ツール・環境定義は参照用です。元の利用条件と出典は `licenses/openfoam/` に収録します。
+`agokit environment check workshop --probe` で講習用 Docker イメージを確認できます。
+Kiro の allowedTools は移行時の参考情報です。元の利用条件と出典は `licenses/openfoam/` に収録します。
 
 ## スキル変更時のテストと組織の比較
 
