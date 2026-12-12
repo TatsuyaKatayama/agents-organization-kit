@@ -133,6 +133,17 @@ def parser():
     close = sessions.add_parser("close", help="台帳でセッションを終了")
     close.add_argument("session", type=int)
     close.set_defaults(action="close_session")
+    resume = sessions.add_parser("resume", help="既存のACPセッションを再開")
+    resume.add_argument("source", type=int)
+    resume.add_argument("task")
+    resume.add_argument("--handoff", help="復元の代わりに要約を渡して新規セッションを開始")
+    resume.add_argument("--timeout", type=int, default=120)
+    resume.set_defaults(action="resume")
+    usage = commands.add_parser("usage", help="ACPが報告したトークン数・費用")
+    usage.add_argument("--session", type=int, help="再開分を含むセッション系列")
+    usage.add_argument("--agent")
+    usage.add_argument("--project")
+    usage.set_defaults(action="usage")
 
     jobs = commands.add_parser("job", help="ジョブと活動履歴").add_subparsers(required=True)
     new = jobs.add_parser("create", help="ジョブを登録")
@@ -172,6 +183,14 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "usage":
+        from .usage import report
+
+        return report(org, **args)
+    if action == "resume":
+        from .dispatch import resume_session
+
+        return asyncio.run(resume_session(org, **args))
     if action == "extension":
         handler = args.pop("handler")
         return handler(org, **args)

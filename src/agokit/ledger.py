@@ -28,6 +28,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     parent INTEGER REFERENCES jobs, title TEXT NOT NULL,
     state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS acp_turns (
+    session INTEGER PRIMARY KEY REFERENCES acp_runs(session),
+    job INTEGER NOT NULL UNIQUE REFERENCES jobs,
+    source INTEGER REFERENCES sessions, root INTEGER NOT NULL REFERENCES sessions,
+    workspace TEXT NOT NULL, mode TEXT NOT NULL, usage TEXT
+);
+CREATE INDEX IF NOT EXISTS turns_by_root ON acp_turns(root);
 CREATE TABLE IF NOT EXISTS job_sessions (
     job INTEGER REFERENCES jobs, session INTEGER REFERENCES sessions,
     PRIMARY KEY (job, session)
@@ -119,8 +126,10 @@ class Ledger:
     def sessions(self, project=None):
         return self.rows(
             """SELECT s.*, a.deployment, a.runtime, a.revision, a.stop_reason,
+                      t.job,t.mode,t.root,t.source,t.workspace,
                       COALESCE(s.closed_at, MAX(e.at), s.opened_at) AS last_activity
                FROM sessions s LEFT JOIN acp_runs a ON a.session=s.id
+               LEFT JOIN acp_turns t ON t.session=s.id
                LEFT JOIN events e ON e.session=s.id
                WHERE (? IS NULL OR s.project=?) GROUP BY s.id ORDER BY s.id""",
             project,

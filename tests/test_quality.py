@@ -28,6 +28,8 @@ class QualityTest(OrganizationCase):
         self.assertTrue(first["ok"])
         stats = first["runs"]["demo"]["summary"]["team"]
         self.assertEqual(stats["consultations"], 1)
+        self.assertEqual(stats["usage"]["turn_count"], 1)
+        self.assertIsNone(stats["usage"]["session_costs"])
         skill = Path("skills/review/SKILL.md")
         original = skill.read_text(encoding="utf-8")
         skill.write_text(original.replace("合否とその根拠", "欠落"), encoding="utf-8")
