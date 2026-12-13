@@ -131,3 +131,7 @@ python tests/live/check.py verify-change $trial --command $node $adapter
 
 実施日、対象の版、実行環境、実施した段階の結果、ACP 依頼数、報告された利用量、未確認点だけを [results.md](results.md) に追記する。
 出力されなかった費用やトークン数は不明と記す。台帳、会話ログ、セッション ID、端末固有のパスは公開しない。
+
+## 6・7　回答拒否と共有スキル変更
+
+[追加の手順](exceptions.md)を使う。1〜5とは別の試験組織で、6と7は個別にも実施できる。
