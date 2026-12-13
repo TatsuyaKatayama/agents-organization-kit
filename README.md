@@ -3,14 +3,25 @@
 秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
 ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
 
-現在は[基本設計](docs/設計書.md)の第9段階です。秘書からローカルの担当者に
-ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
+秘書からローカルの担当者に ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
-実装とサンプルは `develop` ブランチにあります。初めて本体を取得するときは次のようにします。
+[v0.1.0 リリースノート](CHANGELOG.md) ・ [基本設計](docs/設計書.md) ・ [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0)
+
+CLI だけを使う場合は、Python 3.11 以上の仮想環境でダウンロードした wheel をインストールします。
 
 ```console
-git clone --branch develop https://github.com/TatsuyaKatayama/agents-organization-kit.git
+python -m pip install agents_organization_kit-0.1.0-py3-none-any.whl
+agokit --version
+agokit init MyOrganization
+cd MyOrganization
+agokit status
+```
+
+サンプルも試す場合は、次のようにリリース版を取得し、利用する OS の手順に進みます。
+
+```console
+git clone --branch v0.1.0 https://github.com/TatsuyaKatayama/agents-organization-kit.git
 cd agents-organization-kit
 ```
 
@@ -199,7 +210,7 @@ agokit usage --project demo --agent checker
 `agokit session resume 1 "次の依頼" --handoff "確認済みの条件"` で明示的に新規セッションへ
 引き継げます。共有するのは新しい構成の指示と要約、今回の依頼です。秘書アプリ自身の会話は対象外です。
 
-利用量は第8段階から記録します。`tokens` は報告されたターン別値の合計、`context` は各ターンの
+利用量は接続先の報告に基づきます。`tokens` は報告されたターン別値の合計、`context` は各ターンの
 直近のコンテキスト使用量と上限です。`session_costs` は各系列で最後に報告された累計費用を
 通貨ごとに加算します。未報告は JSON の null で、合計には含みません。
 `turns_with_tokens` と `sessions_with_cost` で報告件数も確認してください。
@@ -410,8 +421,9 @@ python -m unittest discover -s tests -v
 python -m tests.integration.card_game.cards
 ```
 
-実際の秘書と Codex ACP で組織作成・個別報告・上位2名の選抜・現場起案・セッション再開後の再選抜を試す場合は、
-[実LLMの手動テスト](tests/live/README.md)を参照してください。
+[実LLMの手動テスト](tests/live/README.md)では、秘書と Codex ACP を使い、組織作成から
+個別報告・選抜・現場起案・セッション再開後の再選抜までを試せます。
+[回答拒否と共有スキルの更新](tests/live/exceptions.md)も個別に確認できます。
 実行にはモデルの利用枠を使います。通常のテストと GitHub Actions は実LLMを呼びません。
 
 ### GitHub Actions
@@ -429,7 +441,7 @@ ruff check src tests examples
 ruff format --check src tests examples
 ```
 
-開発ブランチは `develop` です。機能別に `feature/*` を切り、検証後に `develop` へ統合します。
-リリース用の `main` は別に管理します。
+安定版は `main` とリリースタグで管理します。開発時は `git switch develop` で開発ブランチへ移り、
+機能別に `feature/*` を切って検証後に `develop` へ統合します。
 
 [MIT License](LICENSE)
