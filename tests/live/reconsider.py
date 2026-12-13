@@ -21,7 +21,7 @@ async def run(ctx, task):
     request = json.loads(started.read_text(encoding="utf-8"))
     player = request["player"]
     allow(ctx.team, "consult", ctx.role, player)
-    # Context.consult does not expose source. Use the same dispatch path with the prior session.
+    # Keep the original trial's explicit dispatch path for reproducibility.
     reply = await ask(
         ctx.org,
         ctx.team.members[player],

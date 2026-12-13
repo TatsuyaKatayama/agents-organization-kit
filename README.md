@@ -279,6 +279,11 @@ agokit workflow decide 2 accept --by secretary --reason "案件への採用を�
 出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。
 `await ctx.run("verify_case", task, role="verification")` では指定した担当者のセッションで
 Python 手順を実行します。LLM への問い合わせには `ctx.consult` を使います。
+同じ担当者との会話を続けるには、直前の応答の内部セッション ID を
+`await ctx.consult("reviewer", question, source=previous["session"])` として渡します。
+相談権限、案件、配置、構成の版を再確認し、復元できない場合は停止します。
+[Codex と KAS の往復テスト](tests/integration/dialogue/README.md)では、
+秘書が各担当者のセッションを分けたまま、相手の応答を次の依頼に渡します。
 **Python ファイルはローカルの権限で実行されます。** 信頼できるコードだけを実行してください。
 
 Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。

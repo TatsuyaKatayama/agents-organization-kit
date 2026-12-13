@@ -73,7 +73,7 @@ class Context:
     def workspace(self):
         return self.org.workspace(self.project)
 
-    async def consult(self, role, question, timeout=120):
+    async def consult(self, role, question, timeout=120, *, source=None):
         coordination.allow(self.team, "consult", self.role, role)
         if role not in self.team.members:
             raise ValueError(f"依頼先がチームにありません: {role}")
@@ -84,6 +84,7 @@ class Context:
             question,
             parent=self.job,
             timeout=timeout,
+            source=source,
         )
 
     async def run(self, name, task, *, role=None):
