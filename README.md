@@ -297,6 +297,13 @@ Python 手順を実行します。LLM への問い合わせには `ctx.consult` 
 秘書が各担当者のセッションを分けたまま、相手の応答を次の依頼に渡します。
 **Python ファイルはローカルの権限で実行されます。** 信頼できるコードだけを実行してください。
 
+`ctx.execution` は呼び出しごとの読み取り専用の [ExecutionContext](src/agokit/execution.py) です。
+起案時は起案役の担当者が依頼者と実行者を兼ね、子手順の `requester_id` は親の実行者になります。
+`config_version` は組織名・秘書・チーム定義から算出し、親子で共有します。
+手順のファイルと担当者の配置はそれぞれ `version_refs` と `deployment_ref` で追跡します。
+現行の Python 手順はジョブごとに1試行で、全体の実行期限はありません。
+ワークフローのジョブ名は手順名のみです。ACP 依頼のジョブ名には引き続き依頼文が入ります。
+
 Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
 実行コマンドはリストの代わりに `command: {windows: [...], linux: [...]}` と指定できます。
 それぞれの OS の CLI が現在のルートからワークスペースを解決します。
@@ -326,6 +333,8 @@ coordination:
   `single`（approver による単独決裁）です。子ジョブは従来通り approver が判定します。
   `workflow decide` を役割ごとに実行します。同一担当者の重複投票はできません。
   投票規則は起案時に保存し、可決または可決不能になった時点で確定します。
+  投票時には役割と担当者の対応を再確認します。単独決裁者の交代や委譲の撤回があれば、
+  旧権限での決裁を止めます。新担当者への自動移管は行いません。
 - 単独決裁で `decision: {rule: single, delegates: [reviewer]}` と設定すると、
   `agokit workflow delegate 1 --by secretary --to reviewer --reason "担当変更"`
   により対象ジョブの決裁を一度だけ移せます。委譲・投票の履歴は `job show` で確認します。

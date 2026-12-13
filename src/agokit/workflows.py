@@ -1,5 +1,7 @@
 """Trusted Python workflows with team-scoped requests, reviews and child jobs."""
 
+import hashlib
+import json
 import runpy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -7,6 +9,7 @@ from pathlib import Path
 from . import coordination
 from .deployment import Deployment, definition
 from .dispatch import ask
+from .execution import Access, ExecutionContext, ToolExecutor, VersionRef
 from .ledger import connect
 from .organization import Organization, validate_id
 
@@ -59,6 +62,69 @@ def workflow_path(org: Organization, name: str) -> Path:
     return path
 
 
+def _deployment(org, team, role):
+    if role == "secretary":
+        return org.secretary, None
+    dep = Deployment.load(org, team.members[role], resolve=False)
+    return dep.agent, VersionRef("deployment", dep.name, dep.summary()["revision"])
+
+
+def _current_team(org, execution):
+    """Look up the current assignment without silently switching an active job to a new one."""
+    current = Organization.load(org.root)
+    team = Team.load(current, execution.team_id)
+    role = execution.role_id
+    if current.name != execution.organization_id or (
+        role != "secretary" and role not in team.members
+    ):
+        raise ValueError("組織または担当が変更されています。")
+    if _deployment(current, team, role) != (execution.executor_id, execution.deployment_ref):
+        raise ValueError("担当者または配置が変更されています。")
+    return team
+
+
+def _workflow_context(ctx, name, path, job, agent):
+    def check(execution, operation):
+        current = _current_team(ctx.org, execution)
+        coordination.allow(current, "procedures", execution.role_id, operation)
+        if ctx.execution is None:
+            if execution.role_id not in current.proposers:
+                return Access.DENY
+        elif ctx.execution.role_id != execution.role_id:
+            coordination.allow(current, "delegate", ctx.execution.role_id, execution.role_id)
+        return Access.ALLOW
+
+    executor = ToolExecutor(check)
+    _, deployment = _deployment(ctx.org, ctx.team, ctx.role)
+    # v0.1 has one request and one attempt per workflow job.
+    resolved = {
+        "job_id": job,
+        "request_id": f"workflow-{job}",
+        "attempt_id": 1,
+        "session_id": ctx.session,
+        "executor_id": agent,
+        "role_id": ctx.role,
+        "team_id": ctx.team.name,
+        "deployment_ref": deployment,
+        "workspace_id": ctx.project,
+        "timeout": None,
+        "version_refs": (
+            VersionRef("workflow", name, hashlib.sha256(path.read_bytes()).hexdigest()),
+        ),
+    }
+    if ctx.execution is not None:
+        return executor, executor.child(ctx.execution, name, **resolved)
+    config = json.dumps([ctx.org.name, ctx.org.secretary, vars(ctx.team)], sort_keys=True)
+    return executor, executor.start(
+        name,
+        organization_id=ctx.org.name,
+        requester_id=agent,
+        project_id=ctx.project,
+        config_version=hashlib.sha256(config.encode()).hexdigest(),
+        **resolved,
+    )
+
+
 @dataclass(frozen=True)
 class Context:
     org: Organization
@@ -68,15 +134,22 @@ class Context:
     session: int
     job: int | None
     stack: tuple[str, ...]
+    execution: ExecutionContext | None = None
+
+    def _current(self):
+        return _current_team(self.org, self.execution) if self.execution else self.team
 
     @property
     def workspace(self):
         return self.org.workspace(self.project)
 
     async def consult(self, role, question, timeout=120, *, source=None):
-        coordination.allow(self.team, "consult", self.role, role)
+        current = self._current()
+        coordination.allow(current, "consult", self.role, role)
         if role not in self.team.members:
             raise ValueError(f"依頼先がチームにありません: {role}")
+        if current.members.get(role) != self.team.members[role]:
+            raise ValueError("相談先の配置が変更されています。")
         return await ask(
             self.org,
             self.team.members[role],
@@ -88,9 +161,10 @@ class Context:
         )
 
     async def run(self, name, task, *, role=None):
+        current = self._current()
         if role is None or role == self.role:
             return await _execute(self, name, task)
-        coordination.allow(self.team, "delegate", self.role, role)
+        coordination.allow(current, "delegate", self.role, role)
         agent = self.team.agent(self.org, role)
         with connect(self.org) as db:
             sid = db.open_session(self.project, agent)["id"]
@@ -101,12 +175,14 @@ class Context:
                 db.close_session(sid)
 
     def note(self, text, artifact=None):
+        self._current()
         with connect(self.org) as db:
             db.update_job(self.job, self.session, "running", note=text, artifact=artifact)
 
     def tool(self, name, timeout=120):
         from .environments import run_tool
 
+        self._current()
         if self.role not in self.team.members:
             raise ValueError("業務ツールには配置済みの担当者が必要です。")
         return run_tool(
@@ -115,6 +191,7 @@ class Context:
 
     def review(self, child, accepted, reason):
         """Record a decision by the current role, never by the requested worker."""
+        self._current()
         return decide(self.org, child, self.role, accepted, reason, parent=self.job)
 
 
@@ -122,12 +199,14 @@ decide = coordination.vote
 
 
 async def _execute(ctx, name, task):
-    coordination.allow(ctx.team, "procedures", ctx.role, name)
     if name in ctx.stack or len(ctx.stack) >= 12:
         raise ValueError(f"ワークフローの循環または階層上限: {name}")
     path = workflow_path(ctx.org, name)
     with connect(ctx.org) as db:
-        job = db.create_job(f"{name}: {task}", ctx.session, ctx.job)["id"]
+        job = db.create_job(name, ctx.session, ctx.job)["id"]
+        executor, execution = _workflow_context(
+            ctx, name, path, job, db._active(ctx.session)["agent"]
+        )
         db.db.execute(
             "INSERT INTO workflow_runs VALUES (?,?,?,?,?,?)",
             (
@@ -142,14 +221,19 @@ async def _execute(ctx, name, task):
         if ctx.job is None:
             coordination.snapshot(db, ctx.team, job)
         db.update_job(job, ctx.session, "running")
-    inner = replace(ctx, job=job, stack=(*ctx.stack, name))
     try:
         entry = runpy.run_path(str(path)).get("run")
         if not callable(entry):
             raise TypeError("async def run(ctx, task) を定義してください。")
-        result = await entry(inner, task)
+
+        def invoke(metadata, task):
+            inner = replace(ctx, job=job, stack=metadata.call_path, execution=metadata)
+            return entry(inner, task)
+
+        result = await executor.execute(execution, invoke, task=task)
         if not isinstance(result, str):
             raise TypeError("ワークフローの戻り値は文字列にしてください。")
+        executor.authorize(execution, name)
     except BaseException as exc:
         with connect(ctx.org) as db:
             state = "unknown" if db.has_open_children(job) else "failed"
