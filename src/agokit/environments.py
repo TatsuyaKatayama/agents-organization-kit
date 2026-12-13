@@ -7,6 +7,7 @@ from tempfile import TemporaryFile
 
 from . import wsl
 from .deployment import Deployment, command, environment
+from .execution import VersionRef
 from .ledger import connect
 
 
@@ -105,7 +106,8 @@ def run_tool(org, deployment, tool, project, timeout=120, parent=None):
     spec = target.environment["tools"][tool]
     with connect(org) as db:
         session = db.open_session(project, target.agent)["id"]
-        job = db.create_job(f"{deployment}: {tool}", session, parent)["id"]
+        ref = VersionRef("deployment", deployment, target.summary()["revision"])
+        job = db.create_job(f"{deployment}: {tool}", session, parent, refs=(ref,))["id"]
         db.update_job(job, session, "running", note=target.summary()["revision"])
     state, note = "unknown", "interrupted"
     try:

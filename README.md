@@ -96,6 +96,35 @@ agokit session close 1
 - `completed`、`failed`、`cancelled` は終了状態です。成果物は参照先を記録し、存在や品質の確認は担当者が行います。
 - 詳細は `agokit --help` と各サブコマンドの `--help` で確認できます。機械処理には `agokit --json status` のように指定します。
 
+### 試行・待機・差分の確認
+
+旧台帳は最初の書込み時に自動移行します。従来のジョブと履歴を試行1に割り当て、
+当時の版を復元できない場合は未確認として残します。移行後は旧版の CLI と併用しないでください。
+
+```console
+agokit --json status --snapshot
+agokit --json status --since <前回のcursor>
+agokit --json job snapshot 1 --attempt 1
+```
+
+状態と差分の照会は読取り専用です。`has_more` が真なら、返された `cursor` で続きを取得します。
+閲覧範囲が変わった場合や90日を超える未取得の履歴がある場合は、`resync_required` が真になります。
+表示を破棄して `--snapshot` で再取得してください。履歴自体は残ります。
+
+以下は作成直後の手動ジョブ1で、質問への回答待ちを記録する例です。実際の
+`current_attempt`、`revision` と試行の `request_id` は `job show` で確認します。
+
+```console
+agokit job control 1 wait --attempt 1 --revision 1 --command-id ask1 --reason user_input --target question1 --checkpoint review
+agokit job control 1 resolve --attempt 1 --revision 2 --command-id answer1 --reason user_input --target question1 --request-id job-1-1 --outcome met
+```
+
+同じ操作を再通知するときだけ同じ `--command-id` を使います。必須条件がすべて満たされると
+`pending` に戻ります。従来の一覧では承認だけを待つ状態を `approval` と表示します。
+`suspend` と `resume` は同じ試行、`retry` は新しい試行です。再試行後は新しいセッションを
+`job attach` で関連付けます。これらの操作は台帳上の管理で、外部計算の停止や再実行は行いません。
+停止を確認できた場合だけ `--stopped` を指定します。
+
 ## ACP で担当者に依頼する
 
 ### ローカルで試す

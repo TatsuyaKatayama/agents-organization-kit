@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 from .deployment import Deployment, deployments
-from .ledger import STATES, connect
+from .ledger import STATES, connect, read_only
 from .organization import Organization, initialize
 
 
@@ -26,7 +26,11 @@ def parser():
 
     init = commands.add_parser("init", help="空のディレクトリに組織を作成")
     init.add_argument("path", type=Path, nargs="?", default=Path("."))
-    commands.add_parser("status", help="組織と活動の概要").set_defaults(action="status")
+    status = commands.add_parser("status", help="組織と活動の概要")
+    status.set_defaults(action="status")
+    mode = status.add_mutually_exclusive_group()
+    mode.add_argument("--snapshot", action="store_true", help="ジョブの現在状態と差分位置")
+    mode.add_argument("--since", help="指定カーソル以降のジョブ差分")
     quality = commands.add_parser("quality", help="影響分析と比較試験").add_subparsers(
         required=True
     )
@@ -163,7 +167,7 @@ def parser():
     new.set_defaults(action="create_job")
     listing = jobs.add_parser("list", help="ジョブ一覧")
     listing.add_argument("--project")
-    listing.add_argument("--state", choices=STATES)
+    listing.add_argument("--state", choices=(*STATES, "waiting", "suspended"))
     listing.set_defaults(action="jobs")
     show = jobs.add_parser("show", help="子ジョブと履歴を表示")
     show.set_defaults(action="show_job")
@@ -178,6 +182,30 @@ def parser():
     update.add_argument("--note")
     update.add_argument("--artifact", help="成果物への参照")
     update.set_defaults(action="update_job")
+    versions = jobs.add_parser("snapshot", help="対象試行の固定版と失効を確認")
+    versions.add_argument("job", type=int)
+    versions.add_argument("--attempt", type=int)
+    versions.set_defaults(action="snapshot")
+    control = jobs.add_parser("control", help="手動ジョブの試行・待機を操作")
+    control.add_argument("job", type=int)
+    control.add_argument(
+        "operation",
+        choices=("suspend", "resume", "cancel", "retry", "wait", "resolve", "reconcile"),
+    )
+    control.add_argument("--attempt", type=int, required=True)
+    control.add_argument("--revision", type=int, required=True)
+    control.add_argument("--command-id", required=True)
+    control.add_argument("--request-id")
+    control.add_argument("--reason")
+    control.add_argument("--target")
+    control.add_argument(
+        "--outcome", choices=("met", "impossible", "succeeded", "failed", "cancelled")
+    )
+    control.add_argument("--evidence", help="照合結果の根拠")
+    control.add_argument("--checkpoint")
+    control.add_argument("--stopped", action="store_true", help="処理の停止確認済み")
+    control.add_argument("--agent", help="再試行の担当者")
+    control.set_defaults(action="control")
     return cli
 
 
@@ -194,6 +222,27 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action in ("status", "snapshot", "jobs", "show_job", "sessions", "projects"):
+        from .history import StatusManager, VersionManager
+
+        with read_only(org) as db:
+            if action == "status" and not args["snapshot"] and args["since"] is None:
+                return db.status()
+            if action not in ("snapshot", "status"):
+                return getattr(db, action)(**args)
+            if not db.version:
+                raise ValueError("旧台帳です。初回の書込みで移行後に再取得してください。")
+            if action == "snapshot":
+                attempt = (
+                    args["attempt"]
+                    if args["attempt"] is not None
+                    else db._job(args["job"])["current_attempt"]
+                )
+                return VersionManager(db).get_snapshot(args["job"], attempt)
+            status = StatusManager(db, viewer=org.secretary, permission_version="local-owner")
+            if args["since"] is not None:
+                return status.get_events_since(args["since"])
+            return status.get_status()
     if action == "usage":
         from .usage import report
 
@@ -248,6 +297,19 @@ def run(args):
 
         return asyncio.run(ask(org, **args))
     with connect(org) as ledger:
+        if action == "control":
+            from .jobs import JobManager
+
+            if (
+                ledger.workflow_owner(args["job"])
+                or ledger.db.execute(
+                    "SELECT 1 FROM acp_turns WHERE job=?", (args["job"],)
+                ).fetchone()
+            ):
+                raise ValueError("手動ジョブを指定してください。")
+            return JobManager(ledger).transition(
+                action=args.pop("operation"), actor=org.secretary, **args
+            )
         if action == "update_job" and ledger.workflow_owner(args["job"]):
             raise ValueError("ワークフローの判定には workflow decide を使ってください。")
         return getattr(ledger, action)(**args)

@@ -41,6 +41,9 @@ class PermissionManager:
             raise OnHold("未終了または結果不明の処理を照合してください。")
         if row["state"] != "approval":
             raise ValueError("判定可能なワークフローのジョブを指定してください。")
+        from .history import VersionManager
+
+        VersionManager(self.db).check(job, row["current_attempt"])
         return row, owner, rule
 
     @staticmethod
