@@ -2,8 +2,10 @@
 
 import os
 import subprocess
+from dataclasses import replace
 from tempfile import TemporaryFile
 
+from . import wsl
 from .deployment import Deployment, command, environment
 from .ledger import connect
 
@@ -77,7 +79,12 @@ def check_deployment(org, deployment, probe=False):
         report = inspect_environment(org, target.environment, probe)
         result.update(checks=report, ok=report["ok"])
     try:
-        result["command"] = command(target.command)
+        result.update(replace(target, command=command(target.command)).summary())
+        distro = wsl.distribution(result["command"])
+        if distro:
+            result["wsl"] = distro
+            if probe:
+                wsl.probe(result["command"])
     except ValueError as exc:
         result.update(ok=False, error=str(exc))
     return result
