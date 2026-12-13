@@ -100,18 +100,46 @@ def policy(db, job, owner):
     }
 
 
-def pending(db, job):
+def pending(db, job, role, *, delegate_to=None):
+    from .organization import Organization
+    from .workflows import Team
+
     row = db._job(job)
     owner = db.workflow_owner(job)
     if not owner or row["state"] not in ("approval", "unknown"):
         raise ValueError("判定可能なワークフローのジョブを指定してください。")
-    return row, policy(db, job, owner)
+    rule = policy(db, job, owner)
+    # Keep the original voting threshold. A saved role cannot authorize a replacement agent.
+    org = Organization.load(db.org.root)
+    team = Team.load(org, owner["team"])
+    decision = team.coordination.get("decision", {})
+    if role not in rule["voters"] or team.agent(org, role) != rule["voters"][role]:
+        raise ValueError("現在の担当者と決裁権を確認してください。")
+    if rule["rule"] == "single":
+        if (
+            # Council rules govern the root decision, not child receipt confirmations.
+            (row["parent"] is None and decision.get("rule", "single") != "single")
+            or team.approver != owner["approver"]
+            or team.agent(org, team.approver) != owner["approver_agent"]
+        ):
+            raise ValueError("元の決裁者の権限が変更されています。")
+        deputy = delegate_to if delegate_to is not None else role
+        if deputy != team.approver and (
+            deputy not in decision.get("delegates", [])
+            or (
+                delegate_to is not None and team.agent(org, deputy) != rule["delegates"].get(deputy)
+            )
+        ):
+            raise ValueError("この決裁権の委譲は許可されていません。")
+    elif "voters" in decision and role not in decision["voters"]:
+        raise ValueError("現在の投票者に決裁権がありません。")
+    return row, rule
 
 
 def delegate(org, job, role, to, reason):
     with connect(org) as db:
-        row, rule = pending(db, job)
-        if not reason.strip() or role not in rule["voters"] or to not in rule["delegates"]:
+        row, rule = pending(db, job, role, delegate_to=to)
+        if not reason.strip() or to not in rule["delegates"]:
             raise ValueError("この決裁権の委譲は許可されていません。")
         sid = db.open_session(row["project"], rule["voters"][role])["id"]
         db.attach(job, sid)
@@ -127,11 +155,11 @@ def vote(org, job, role, accepted, reason, parent=None):
     if not reason.strip() or not isinstance(accepted, bool):
         raise ValueError("採否と理由が必要です。")
     with connect(org) as db:
-        row, rule = pending(db, job)
+        row, rule = pending(db, job, role)
         if parent is not None and row["parent"] != parent:
             raise ValueError("対象ワークフローの子ジョブではありません。")
         voters = rule["voters"]
-        if role not in voters or db.has_open_children(job):
+        if db.has_open_children(job):
             raise ValueError("決裁権と未終了の子ジョブを確認してください。")
         if accepted:
             workspace = org.workspace(row["project"])

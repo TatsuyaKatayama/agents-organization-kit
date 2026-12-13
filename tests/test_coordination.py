@@ -53,6 +53,35 @@ class CoordinationTest(OrganizationCase):
         self.vote("secretary", error=True)
         self.assertEqual(self.vote("planner", "reject")["state"], "failed")
 
+    def test_replaced_approver_cannot_exercise_old_decision(self):
+        self.policy()
+        self.execute()
+        self.team["approver"] = "planner"
+        self.policy()
+        self.assertIn("権限", self.vote("secretary", error=True))
+        self.vote("planner", error=True)
+        job = self.run_cli("job", "show", "1")
+        self.assertEqual(job["votes"], [])
+        self.assertEqual(job["state"], "approval")
+
+    def test_revoke_delegation_before_vote(self):
+        self.policy(decision={"delegates": ["reviewer"]})
+        self.execute()
+        self.run_cli(
+            "workflow",
+            "delegate",
+            "1",
+            "--by",
+            "secretary",
+            "--reason",
+            "担当変更",
+            "--to",
+            "reviewer",
+        )
+        self.policy()
+        self.assertIn("委譲", self.vote("reviewer", error=True))
+        self.assertEqual(self.run_cli("job", "show", "1")["votes"], [])
+
     def test_single_delegation_and_artifact(self):
         self.policy(decision={"delegates": ["reviewer"]}, artifacts=["report.md"])
         self.execute()
