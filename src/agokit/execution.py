@@ -283,7 +283,9 @@ class ToolExecutor:
                 raise ValueError("承認対象の組織・案件が異なります。")
             self.authorize(ctx, ctx.call_path[-1])
             target = ApprovalTarget.for_operation(ctx, args)
-            if not ApprovalManager(ledger).consume(approval_id, target, use_id):
+            if not ApprovalManager(ledger).consume(
+                approval_id, target, use_id, actor=ctx.executor_id
+            ):
                 return None
         # An exception, cancellation or crash leaves an unresolved use for reconciliation.
         result = handler(ctx, **args)

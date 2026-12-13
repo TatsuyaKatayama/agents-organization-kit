@@ -22,6 +22,7 @@ class ApprovalTarget:
     job: int
     operation: str
     digest: str
+    attempt: int
 
     @classmethod
     def for_operation(cls, ctx: ExecutionContext, args: dict):
@@ -32,7 +33,7 @@ class ApprovalTarget:
         identity = ctx.history()
         for key in ("session_id", "deadline"):
             del identity[key]
-        return cls(ctx.job_id, operation, _digest([identity, args]))
+        return cls(ctx.job_id, operation, _digest([identity, args]), ctx.attempt_id)
 
     @classmethod
     def workflow(cls, ledger, job, rule, *, require_files):
@@ -48,7 +49,7 @@ class ApprovalTarget:
             else:
                 with path.open("rb") as stream:
                     artifacts[name] = hashlib.file_digest(stream, "sha256").hexdigest()
-        return cls(job, REVIEW, _digest([job, row["project"], artifacts]))
+        return cls(job, REVIEW, _digest([job, row["project"], artifacts]), row["current_attempt"])
 
 
 class DecisionManager:
@@ -63,10 +64,10 @@ class DecisionManager:
     def _record(self, job, role, kind, reason, evidence, approval):
         if not reason.strip():
             raise ValueError("判断の根拠が必要です。")
-        _, rule = PermissionManager(self.ledger).require(job, role)
-        return self.ledger.db.execute(
-            """INSERT INTO decisions(job,approval,role,agent,kind,reason,evidence,delegation,at)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+        row, rule = PermissionManager(self.ledger).require(job, role)
+        decision = self.ledger.db.execute(
+            """INSERT INTO decisions(job,approval,role,agent,kind,reason,evidence,delegation,at,attempt)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
             (
                 job,
                 approval,
@@ -77,8 +78,11 @@ class DecisionManager:
                 json.dumps(evidence),
                 PermissionManager.delegation_id(rule, role),
                 now(),
+                row["current_attempt"],
             ),
         ).lastrowid
+        self.ledger._record(job, None, "judgment", row["state"], actor=rule["voters"][role])
+        return decision
 
     def get_decision(self, decision_id):
         row = self.ledger.db.execute(
@@ -101,10 +105,14 @@ class ApprovalManager:
         row = self.db.execute("SELECT * FROM approvals WHERE id=?", (request,)).fetchone()
         if not row:
             raise ValueError("承認依頼がありません。")
+        if self.ledger._job(row["job"])["current_attempt"] != row["attempt"]:
+            raise ValueError("旧試行の承認は使えません。")
         return row
 
     def request_approval(self, target: ApprovalTarget, *, expires_at: datetime | None = None):
-        self.permissions.check_state(target.job)
+        job, _, _ = self.permissions.check_state(target.job)
+        if target.attempt != job["current_attempt"]:
+            raise ValueError("旧試行の承認依頼です。")
         end = expiry(expires_at)
         if target.operation == REVIEW:
             # Returning to an earlier file version must not revive its old ballots.
@@ -125,11 +133,13 @@ class ApprovalManager:
                 raise ValueError("既存の承認依頼と期限が異なります。")
             else:
                 return active["id"]
-        return self.db.execute(
-            """INSERT INTO approvals(job,operation,target,state,requested_at,expires_at)
-               VALUES (?,?,?,'pending',?,?)""",
-            (target.job, target.operation, target.digest, now(), end),
+        request = self.db.execute(
+            """INSERT INTO approvals(job,operation,target,state,requested_at,expires_at,attempt)
+               VALUES (?,?,?,'pending',?,?,?)""",
+            (target.job, target.operation, target.digest, now(), end, target.attempt),
         ).lastrowid
+        self.ledger._record(target.job, None, "approval_requested", job["state"], actor="core")
+        return request
 
     def get_pending_requests(self, job, role):
         _, rule = self.permissions.require(job, role)
@@ -193,10 +203,11 @@ class ApprovalManager:
         )
         return state
 
-    def consume(self, request, target, use_id, *, local=False):
+    def consume(self, request, target, use_id, *, local=False, actor="core"):
         row = self._request(request)
         if (
             not isinstance(use_id, str)
+            or row["attempt"] != target.attempt
             or not use_id.strip()
             or (row["job"], row["operation"], row["target"])
             != (target.job, target.operation, target.digest)
@@ -220,6 +231,8 @@ class ApprovalManager:
                VALUES (?,?,?,?,?)""",
             (use_id, request, "completed" if local else "unknown", now(), now() if local else None),
         )
+        if not local:
+            self.ledger._record(target.job, None, "dispatch", "unknown", actor=actor)
         return True
 
     def reconcile(self, use_id, role, completed, evidence):
@@ -248,3 +261,9 @@ class ApprovalManager:
         )
         if result.rowcount != 1:
             raise ValueError("照合済みか、行使記録がありません。")
+        job = self.db.execute(
+            """SELECT a.job FROM approval_uses u JOIN approvals a ON u.approval=a.id
+               WHERE u.id=?""",
+            (use_id,),
+        ).fetchone()[0]
+        self.ledger._record(job, None, "use_confirmed", "approval", actor=actor)

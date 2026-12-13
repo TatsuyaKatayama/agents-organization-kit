@@ -10,6 +10,7 @@ from . import coordination
 from .deployment import Deployment, definition
 from .dispatch import ask
 from .execution import ExecutionContext, ToolExecutor, VersionRef
+from .history import VersionManager
 from .ledger import connect
 from .organization import Organization, validate_id
 from .permissions import PermissionManager
@@ -84,6 +85,11 @@ def _current_team(org, execution):
     return team
 
 
+def config_version(org, team):
+    config = json.dumps([org.name, org.secretary, vars(team)], sort_keys=True)
+    return hashlib.sha256(config.encode()).hexdigest()
+
+
 def _workflow_context(ctx, name, path, job, agent):
     def check(execution, operation):
         return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
@@ -108,13 +114,12 @@ def _workflow_context(ctx, name, path, job, agent):
     }
     if ctx.execution is not None:
         return executor, executor.child(ctx.execution, name, **resolved)
-    config = json.dumps([ctx.org.name, ctx.org.secretary, vars(ctx.team)], sort_keys=True)
     return executor, executor.start(
         name,
         organization_id=ctx.org.name,
         requester_id=agent,
         project_id=ctx.project,
-        config_version=hashlib.sha256(config.encode()).hexdigest(),
+        config_version=config_version(ctx.org, ctx.team),
         **resolved,
     )
 
@@ -197,9 +202,21 @@ async def _execute(ctx, name, task):
         raise ValueError(f"ワークフローの循環または階層上限: {name}")
     path = workflow_path(ctx.org, name)
     with connect(ctx.org) as db:
-        job = db.create_job(name, ctx.session, ctx.job)["id"]
+        job = db.create_job(name, ctx.session, ctx.job, workflow=True)["id"]
         executor, execution = _workflow_context(
             ctx, name, path, job, db._active(ctx.session)["agent"]
+        )
+        refs = [
+            *execution.version_refs,
+            VersionRef("config", ctx.team.name, execution.config_version),
+            VersionRef("input", name, hashlib.sha256(task.encode()).hexdigest()),
+        ]
+        if execution.deployment_ref:
+            refs.append(execution.deployment_ref)
+        VersionManager(db).capture_snapshot(job, execution.attempt_id, refs)
+        db.db.execute(
+            "UPDATE attempts SET call_path=? WHERE job=? AND attempt=?",
+            (json.dumps(execution.call_path), job, execution.attempt_id),
         )
         db.db.execute(
             "INSERT INTO workflow_runs VALUES (?,?,?,?,?,?)",

@@ -1,9 +1,12 @@
 """Local activity records. A CLI invocation is one transaction."""
 
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 
+from . import migration
+from .execution import VersionRef
 from .organization import Organization
 
 FINAL = ("completed", "failed", "cancelled")
@@ -99,16 +102,26 @@ def connect(org: Organization):
     with closing(sqlite3.connect(folder / "management.db")) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
-        db.executescript(SCHEMA)
         with db:
             db.execute("BEGIN IMMEDIATE")
+            migration.initialize(db, SCHEMA)
             yield Ledger(org, db)
+
+
+@contextmanager
+def read_only(org: Organization):
+    path = org.root / ".agokit" / "management.db"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        yield Ledger(org, db)
 
 
 class Ledger:
     def __init__(self, org: Organization, db: sqlite3.Connection):
         self.org = org
         self.db = db
+        self.version = db.execute("PRAGMA user_version").fetchone()[0]
 
     def rows(self, sql, *args):
         return [dict(r) for r in self.db.execute(sql, args)]
@@ -191,7 +204,8 @@ class Ledger:
             "INSERT INTO acp_runs(session,deployment,runtime,revision) VALUES (?,?,?,?)",
             (sid, deployment.name, deployment.runtime, deployment.summary()["revision"]),
         )
-        job = self.create_job(task, sid, parent)
+        ref = VersionRef("deployment", deployment.name, deployment.summary()["revision"])
+        job = self.create_job(task, sid, parent, refs=(ref,))
         self.update_job(job["id"], sid, "running")
         return sid, job["id"]
 
@@ -212,16 +226,34 @@ class Ledger:
         return self._job(job)
 
     def jobs(self, project=None, state=None):
-        return self.rows(
+        rows = self.rows(
             """SELECT j.*, GROUP_CONCAT(DISTINCT s.agent) AS agents
                FROM jobs j JOIN job_sessions js ON j.id=js.job JOIN sessions s ON js.session=s.id
                WHERE (? IS NULL OR j.project=?) AND (? IS NULL OR j.state=?)
                GROUP BY j.id ORDER BY j.id""",
             project,
             project,
-            state,
-            state,
+            None if state == "waiting" else state,
+            None if state == "waiting" else state,
         )
+        for row in rows:
+            if row["state"] in ("approval", "waiting"):
+                row["reasons"] = self.reasons(row["id"], row.get("current_attempt", 1))
+        if state == "waiting":
+            return [r for r in rows if r["state"] in ("waiting", "approval")]
+        return rows
+
+    def reasons(self, job, attempt):
+        if not self.version:
+            return ["approval"]
+        return [
+            r[0]
+            for r in self.db.execute(
+                """SELECT DISTINCT reason FROM waits WHERE job=? AND attempt=?
+               AND required AND resolved_at IS NULL ORDER BY reason""",
+                (job, attempt),
+            )
+        ]
 
     def _job(self, job):
         row = self.db.execute("SELECT * FROM jobs WHERE id=?", (job,)).fetchone()
@@ -231,6 +263,15 @@ class Ledger:
 
     def show_job(self, job):
         result = self._job(job)
+        if self.version:
+            result["attempts"] = self.rows(
+                "SELECT * FROM attempts WHERE job=? ORDER BY attempt", job
+            )
+            for item in result["attempts"]:
+                for key in ("counters", "call_path"):
+                    item[key] = json.loads(item[key])
+            result["waits"] = self.rows("SELECT * FROM waits WHERE job=? ORDER BY id", job)
+            result["reasons"] = self.reasons(job, result["current_attempt"])
         flow = self.workflow_owner(job)
         if flow:
             from .coordination import policy
@@ -256,7 +297,7 @@ class Ledger:
             r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (job,))
         ]
         result["events"] = self.rows(
-            """SELECT e.*, s.agent FROM events e JOIN sessions s ON e.session=s.id
+            """SELECT e.*, s.agent FROM events e LEFT JOIN sessions s ON e.session=s.id
                WHERE job=? ORDER BY e.id""",
             job,
         )
@@ -270,22 +311,23 @@ class Ledger:
             raise ValueError(f"ジョブ {job} は終了済みです。")
         return row
 
-    def _record(self, job, session, kind, state, note=None, artifact=None):
-        at = now()
-        self.db.execute("UPDATE jobs SET state=?, updated_at=? WHERE id=?", (state, at, job))
-        self.db.execute(
-            """INSERT INTO events(job,session,kind,state,note,artifact,at)
-               VALUES (?,?,?,?,?,?,?)""",
-            (job, session, kind, state, note, artifact, at),
-        )
-        return self._job(job)
+    def _record(
+        self, job, session, kind, state, note=None, artifact=None, *, actor=None, cause=None
+    ):
+        from .jobs import JobManager
 
-    def create_job(self, title, session, parent=None):
-        project = self._active(session)["project"]
+        return JobManager(self).record(
+            job, session, kind, state, note, artifact, actor=actor, cause=cause
+        )
+
+    def create_job(self, title, session, parent=None, *, refs=(), workflow=False):
+        from .history import VersionManager
+
+        active = self._active(session)
+        project = active["project"]
         if not title.strip():
             raise ValueError("ジョブ名を指定してください。")
-        if parent is not None:
-            self._check_job(parent, project)
+        owner = self._check_job(parent, project) if parent is not None else None
         at = now()
         cursor = self.db.execute(
             """INSERT INTO jobs(project,parent,title,state,created_at,updated_at)
@@ -293,12 +335,32 @@ class Ledger:
             (project, parent, title.strip(), at, at),
         )
         job = cursor.lastrowid
-        self.db.execute("INSERT INTO job_sessions VALUES (?,?)", (job, session))
+        self.db.execute(
+            "UPDATE jobs SET root=?, parent_attempt=? WHERE id=?",
+            (owner["root"] if owner else job, owner["current_attempt"] if owner else None, job),
+        )
+        request = f"workflow-{job}" if workflow else f"job-{job}-1"
+        self.db.execute(
+            """INSERT INTO attempts(job,attempt,request_id,agent,state,created_at)
+               VALUES (?,1,?,?,'pending',?)""",
+            (job, request, active["agent"], at),
+        )
+        if not workflow:
+            VersionManager(self).capture_snapshot(job, 1, refs)
+        self.db.execute("INSERT INTO job_sessions(job,session) VALUES (?,?)", (job, session))
         return self._record(job, session, "created", "pending")
 
     def attach(self, job, session):
         row = self._check_job(job, self._active(session)["project"])
-        cursor = self.db.execute("INSERT OR IGNORE INTO job_sessions VALUES (?,?)", (job, session))
+        if self.db.execute(
+            "SELECT 1 FROM job_sessions WHERE job=? AND session=? AND attempt<>?",
+            (job, session, row["current_attempt"]),
+        ).fetchone():
+            raise ValueError("旧試行のセッションです。")
+        cursor = self.db.execute(
+            "INSERT OR IGNORE INTO job_sessions(job,session,attempt) VALUES (?,?,?)",
+            (job, session, row["current_attempt"]),
+        )
         if cursor.rowcount == 0:
             return row
         return self._record(job, session, "attached", row["state"])
@@ -313,19 +375,35 @@ class Ledger:
     def has_open_children(self, job):
         return (
             self.db.execute(
-                "SELECT 1 FROM jobs WHERE parent=? AND state NOT IN (?,?,?)", (job, *FINAL)
+                """SELECT 1 FROM jobs WHERE parent=? AND parent_attempt=(
+                   SELECT current_attempt FROM jobs WHERE id=?) AND state NOT IN (?,?,?)""",
+                (job, job, *FINAL),
             ).fetchone()
             is not None
         )
 
     def update_job(self, job, session, state, note=None, artifact=None, *, decision=False):
         row = self._check_job(job, self._active(session)["project"])
+        if row["state"] in ("waiting", "suspended", "unknown") and not decision:
+            raise ValueError("待機条件の解消・再開・照合が必要です。")
+        if row["state"] == "approval" and state not in FINAL and state != "approval":
+            raise ValueError("承認待ちの結果を確定してください。")
+        if (
+            row["state"] == "approval"
+            and self.db.execute(
+                """SELECT 1 FROM waits WHERE job=? AND attempt=? AND required
+               AND resolved_at IS NULL AND target<>'workflow'""",
+                (job, row["current_attempt"]),
+            ).fetchone()
+        ):
+            raise ValueError("すべての必須条件の解消が必要です。")
         if row["state"] in ("approval", "unknown") and self.workflow_owner(job) and not decision:
             raise ValueError("ワークフローの判定には workflow decide を使ってください。")
         if state not in STATES:
             raise ValueError(f"無効な状態です: {state}")
         if not self.db.execute(
-            "SELECT 1 FROM job_sessions WHERE job=? AND session=?", (job, session)
+            "SELECT 1 FROM job_sessions WHERE job=? AND session=? AND attempt=?",
+            (job, session, row["current_attempt"]),
         ).fetchone():
             raise ValueError("先に job attach でセッションを関連付けてください。")
         if state in FINAL and self.has_open_children(job):

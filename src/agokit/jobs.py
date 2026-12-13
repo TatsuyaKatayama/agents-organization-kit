@@ -1,0 +1,323 @@
+"""Attempt-scoped job transitions inside a ledger transaction."""
+
+import hashlib
+import json
+from dataclasses import asdict
+
+from .execution import OnHold, VersionRef
+from .history import EventStore, VersionManager
+from .ledger import FINAL, now
+
+REASONS = ("resource", "dependency", "child", "response", "approval", "user_input", "conflict")
+
+
+class JobManager:
+    def __init__(self, ledger):
+        self.ledger = ledger
+        self.db = ledger.db
+        self.versions = VersionManager(ledger)
+
+    def attempt(self, job, attempt):
+        row = self.db.execute(
+            "SELECT * FROM attempts WHERE job=? AND attempt=?", (job, attempt)
+        ).fetchone()
+        if not row:
+            raise ValueError("試行が存在しません。")
+        return dict(row)
+
+    def _live(self, row):
+        if row["parent"] is not None:
+            parent = self.ledger._job(row["parent"])
+            if parent["current_attempt"] != row["parent_attempt"] or parent["state"] in FINAL:
+                raise ValueError("親の現試行と一致しません。")
+
+    def _unconfirmed(self, job):
+        return (
+            self.db.execute(
+                """SELECT 1 FROM approval_uses u JOIN approvals a ON a.id=u.approval
+               WHERE a.job=? AND u.state='unknown'""",
+                (job,),
+            ).fetchone()
+            is not None
+        )
+
+    def record(
+        self, job, session, kind, state, note=None, artifact=None, *, actor=None, cause=None
+    ):
+        """Shared state/event write for the original adapters and managed transitions."""
+        row = self.ledger._job(job)
+        number = row["current_attempt"]
+        attempt = self.attempt(job, number)
+        previous = None if kind in ("created", "retry") else attempt["state"]
+        at = now()
+        if session is not None:
+            attached = self.db.execute(
+                """SELECT s.agent FROM job_sessions j JOIN sessions s ON s.id=j.session
+                   WHERE j.job=? AND j.session=? AND j.attempt=?""",
+                (job, session, number),
+            ).fetchone()
+            if not attached:
+                raise ValueError("現試行のセッションではありません。")
+            actor = attached[0]
+        if not actor:
+            raise ValueError("更新主体を指定してください。")
+        if kind not in ("version_invalidated", "child_failed", "attached", "acp"):
+            self._live(row)
+            if state in ("running", "completed", "approval") and kind != "use_confirmed":
+                self.versions.check(job, number)
+                if attempt["stop_requested"] and kind != "reconciliation":
+                    raise OnHold("停止確認が必要です。")
+                if state == "running" and attempt["remaining_ms"] == 0:
+                    raise OnHold("実行予算を使い切っています。")
+        if state in FINAL:
+            if self.ledger.has_open_children(job) or self._unconfirmed(job):
+                raise OnHold("未終了の子または結果不明の行使があります。")
+            self.db.execute(
+                """UPDATE waits SET resolved_at=?,outcome=? WHERE job=? AND attempt=?
+                   AND resolved_at IS NULL""",
+                (at, state, job, number),
+            )
+        if state == "approval" and previous == "waiting":
+            state = "waiting"
+        if state == "approval":
+            self.db.execute(
+                """INSERT OR IGNORE INTO waits(job,attempt,reason,target,required,started_at)
+                   VALUES (?,?,'approval','workflow',1,?)""",
+                (job, number, at),
+            )
+            state = "waiting"
+        reasons = self.ledger.reasons(job, number)
+        # Preserve the original jobs.state projection for SQL and CLI consumers.
+        display = "approval" if state == "waiting" and reasons == ["approval"] else state
+        updated = self.db.execute(
+            """UPDATE jobs SET state=?, updated_at=?, revision=revision+1
+               WHERE id=? AND current_attempt=? AND revision=?""",
+            (display, at, job, number, row["revision"]),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("別の更新が先に確定しました。")
+        self.db.execute(
+            "UPDATE attempts SET state=? WHERE job=? AND attempt=?", (state, job, number)
+        )
+        event_id = EventStore(self.ledger).append_event(
+            row,
+            session,
+            actor,
+            kind,
+            previous,
+            state,
+            at,
+            note=note,
+            artifact=artifact,
+            cause=cause,
+            reasons=reasons,
+            stop_requested=attempt["stop_requested"],
+        )
+        if state == "failed" and row["parent"] and previous not in FINAL:
+            parent = self.ledger._job(row["parent"])
+            self.record(
+                parent["id"], None, "child_failed", parent["state"], actor=actor, cause=event_id
+            )
+        return self.ledger._job(job)
+
+    def transition(self, job, *, attempt, revision, command_id, action, actor, **options):
+        """Retrying the same command is safe even after a new attempt has started."""
+        if not command_id or not actor:
+            raise ValueError("操作 ID と主体が必要です。")
+        data = json.dumps([action, actor, options], default=asdict, sort_keys=True, allow_nan=False)
+        digest = hashlib.sha256(data.encode()).hexdigest()
+        key = (job, attempt, command_id)
+        prior = self.db.execute(
+            "SELECT digest,result FROM job_commands WHERE job=? AND attempt=? AND command_id=?", key
+        ).fetchone()
+        if prior:
+            if prior[0] != digest:
+                raise ValueError("同じ操作 ID に異なる入力は指定できません。")
+            return json.loads(prior[1])
+        row = self.ledger._job(job)
+        if (attempt, revision) != (row["current_attempt"], row["revision"]):
+            raise ValueError("試行または更新番号が古いため、状態を再取得してください。")
+        self._live(row)
+        old = self.attempt(job, attempt)
+        if self._unconfirmed(job) or (row["state"] == "unknown" and action != "reconcile"):
+            raise OnHold("処理結果の照合が必要です。")
+        self.db.execute("SAVEPOINT transition_job")
+        try:
+            state = self._apply(row, old, action, **options)
+            result = self.record(
+                job,
+                None,
+                action,
+                state,
+                actor=actor,
+                note=options.get("evidence") if action == "reconcile" else None,
+            )
+            self.db.execute(
+                "INSERT INTO job_commands VALUES (?,?,?,?,?)", (*key, digest, json.dumps(result))
+            )
+        except BaseException:
+            self.db.execute("ROLLBACK TO transition_job")
+            raise
+        finally:
+            self.db.execute("RELEASE transition_job")
+        return result
+
+    def _apply(
+        self,
+        row,
+        old,
+        action,
+        *,
+        reason=None,
+        target=None,
+        required=True,
+        outcome=None,
+        request_id=None,
+        checkpoint=None,
+        remaining_ms=None,
+        counters=None,
+        refs=None,
+        agent=None,
+        stopped=False,
+        evidence=None,
+    ):
+        job, number, state = row["id"], old["attempt"], old["state"]
+        if action == "retry":
+            return self._retry(row, old, refs, agent)
+        if state in FINAL:
+            raise ValueError("終了済みの試行です。")
+        if action == "reconcile":
+            if (
+                state != "unknown"
+                or not evidence
+                or not evidence.strip()
+                or outcome not in ("failed", "cancelled", "succeeded")
+                or self.ledger.workflow_owner(job)
+            ):
+                raise ValueError("結果不明の手動ジョブ、確認結果、根拠を指定してください。")
+            self.db.execute(
+                "UPDATE attempts SET stop_requested=0 WHERE job=? AND attempt=?", (job, number)
+            )
+            return "approval" if outcome == "succeeded" else outcome
+        if action == "cancel":
+            if self.ledger.has_open_children(job):
+                raise OnHold("先に子ジョブの停止を確認してください。")
+            if state == "running" and not stopped:
+                self.db.execute(
+                    "UPDATE attempts SET stop_requested=1 WHERE job=? AND attempt=?", (job, number)
+                )
+                return "unknown"
+            return "cancelled"
+        if action == "suspend":
+            if state == "suspended" or (state == "running" and not stopped):
+                raise ValueError("安全に停止した工程の境界で一時停止してください。")
+            self._checkpoint(old, checkpoint, remaining_ms, counters)
+            return "suspended"
+        if action == "resume":
+            if state != "suspended":
+                raise ValueError("明示停止中の試行を指定してください。")
+            self.versions.check(job, number)
+            return "waiting" if self.ledger.reasons(job, number) else "pending"
+        if action == "wait":
+            if (
+                state == "suspended"
+                or reason not in REASONS
+                or not target
+                or type(required) is not bool
+            ):
+                raise ValueError("待機理由と相手を確認してください。")
+            if reason == "approval" and target == "workflow":
+                raise ValueError("成果決裁待ちは実行コアが設定します。")
+            self._checkpoint(old, checkpoint, remaining_ms, counters)
+            self.db.execute(
+                """INSERT INTO waits(job,attempt,reason,target,required,started_at)
+                   VALUES (?,?,?,?,?,?)""",
+                (job, number, reason, target, required, now()),
+            )
+            return "waiting" if required else state
+        if action == "resolve":
+            if request_id != old["request_id"] or outcome not in ("met", "impossible"):
+                raise ValueError("依頼 ID または解消結果を確認してください。")
+            if reason == "approval" and target == "workflow":
+                raise ValueError("ワークフローの採否は workflow decide を使ってください。")
+            wait = self.db.execute(
+                """UPDATE waits SET resolved_at=?,outcome=? WHERE job=? AND attempt=? AND reason=?
+                   AND target=? AND resolved_at IS NULL RETURNING required""",
+                (now(), outcome, job, number, reason, target),
+            ).fetchone()
+            if not wait:
+                raise ValueError("未解決の待機条件がありません。")
+            if wait[0] and outcome == "impossible":
+                return "failed"
+            if state == "waiting" and not self.ledger.reasons(job, number):
+                return "pending"
+            return state
+        raise ValueError("不明なジョブ操作です。")
+
+    def _checkpoint(self, old, position, remaining, counters):
+        if remaining is not None and (
+            type(remaining) is not int
+            or remaining < 0
+            or (old["remaining_ms"] is not None and remaining > old["remaining_ms"])
+        ):
+            raise ValueError("残り時間を増やすことはできません。")
+        used = json.loads(old["counters"])
+        for key, value in (counters or {}).items():
+            if type(value) is not int or value < used.get(key, 0):
+                raise ValueError("消費回数を減らすことはできません。")
+            used[key] = value
+        self.db.execute(
+            """UPDATE attempts SET checkpoint=coalesce(?,checkpoint),
+               remaining_ms=coalesce(?,remaining_ms), counters=? WHERE job=? AND attempt=?""",
+            (position, remaining, json.dumps(used), old["job"], old["attempt"]),
+        )
+
+    def _retry(self, row, old, refs, agent):
+        job, number = row["id"], old["attempt"]
+        if old["state"] not in (*FINAL, "suspended") or self.ledger.has_open_children(job):
+            raise OnHold("前試行とその子の停止を確認してください。")
+        if self.db.execute(
+            "SELECT 1 FROM acp_runs a JOIN job_sessions s ON a.session=s.session "
+            "WHERE s.job=? AND a.stop_reason IS NULL",
+            (job,),
+        ).fetchone():
+            raise OnHold("外部処理の停止を確認してください。")
+        agent = agent or old["agent"]
+        if agent not in self.ledger.org.agents:
+            raise ValueError("未登録の担当者です。")
+        if refs is None:
+            refs = [VersionRef(**r) for r in self.versions.get_snapshot(job, number)["refs"]]
+        new = number + 1
+        self.db.execute(
+            """INSERT INTO attempts(job,attempt,request_id,agent,state,remaining_ms,
+               call_path,counters,created_at) VALUES (?,?,?,?,'pending',?,?,?,?)""",
+            (
+                job,
+                new,
+                f"job-{job}-{new}",
+                agent,
+                old["remaining_ms"],
+                old["call_path"],
+                old["counters"],
+                now(),
+            ),
+        )
+        self.versions.capture_snapshot(job, new, refs)
+        self.versions.check(job, new)
+        if old["state"] == "suspended":
+            self.record(job, None, "superseded", "cancelled", actor=old["agent"])
+        policy = self.db.execute("SELECT policy FROM policies WHERE job=?", (job,)).fetchone()
+        if policy:
+            rule = json.loads(policy[0])
+            owner = self.ledger.workflow_owner(job)
+            if rule["rule"] == "single":
+                rule.pop("grant", None)
+                rule["voters"] = {owner["approver"]: owner["approver_agent"]}
+                self.db.execute("UPDATE policies SET policy=? WHERE job=?", (json.dumps(rule), job))
+        self.db.execute("UPDATE jobs SET current_attempt=? WHERE id=?", (new, job))
+        self.db.execute(
+            """UPDATE approvals SET state='superseded' WHERE job=? AND attempt=?
+                           AND state IN ('pending','approved')""",
+            (job, number),
+        )
+        return "pending"

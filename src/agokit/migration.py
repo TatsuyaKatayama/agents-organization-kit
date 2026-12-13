@@ -1,0 +1,100 @@
+"""Upgrade the original local ledger in the first writer's transaction."""
+
+import sqlite3
+
+VERSION = 1
+
+UPGRADE = """
+ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
+ALTER TABLE jobs ADD COLUMN parent_attempt INTEGER;
+ALTER TABLE jobs ADD COLUMN current_attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE approvals ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE decisions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE job_sessions ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+DROP INDEX active_approval;
+CREATE UNIQUE INDEX active_approval ON approvals(job,attempt,operation,target)
+    WHERE state IN ('pending','approved');
+
+CREATE TABLE attempts (
+    job INTEGER REFERENCES jobs, attempt INTEGER, request_id TEXT NOT NULL UNIQUE,
+    agent TEXT NOT NULL, state TEXT NOT NULL, checkpoint TEXT,
+    remaining_ms INTEGER, call_path TEXT NOT NULL DEFAULT '[]',
+    counters TEXT NOT NULL DEFAULT '{}', stop_requested INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL, PRIMARY KEY(job,attempt)
+);
+CREATE TABLE snapshots (
+    job INTEGER, attempt INTEGER, refs TEXT NOT NULL, captured_at TEXT,
+    PRIMARY KEY(job,attempt), FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+CREATE TABLE invalid_versions (
+    kind TEXT, object_id TEXT, version TEXT, reason TEXT NOT NULL, at TEXT NOT NULL,
+    PRIMARY KEY(kind,object_id,version)
+);
+CREATE TABLE waits (
+    id INTEGER PRIMARY KEY, job INTEGER, attempt INTEGER, reason TEXT NOT NULL,
+    target TEXT NOT NULL, required INTEGER NOT NULL, started_at TEXT NOT NULL,
+    resolved_at TEXT, outcome TEXT, FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+CREATE UNIQUE INDEX active_wait ON waits(job,attempt,reason,target) WHERE resolved_at IS NULL;
+CREATE TABLE job_commands (
+    job INTEGER, attempt INTEGER, command_id TEXT, digest TEXT NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY(job,attempt,command_id), FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+WITH RECURSIVE roots(id,root) AS (
+    SELECT id,id FROM jobs WHERE parent IS NULL
+    UNION ALL SELECT j.id,r.root FROM jobs j JOIN roots r ON r.id=j.parent
+)
+UPDATE jobs SET root=(SELECT root FROM roots WHERE roots.id=jobs.id),
+    parent_attempt=CASE WHEN parent IS NOT NULL THEN 1 END;
+UPDATE jobs SET state='unknown' WHERE id IN (
+    SELECT a.job FROM approvals a JOIN approval_uses u ON a.id=u.approval WHERE u.state='unknown'
+);
+INSERT INTO attempts(job,attempt,request_id,agent,state,created_at)
+    SELECT j.id,1,'legacy-'||j.id,
+        COALESCE((SELECT s.agent FROM events e JOIN sessions s ON s.id=e.session
+                  WHERE e.job=j.id ORDER BY e.id LIMIT 1),''),
+        CASE WHEN j.state='approval' THEN 'waiting' ELSE j.state END,j.created_at FROM jobs j;
+INSERT INTO snapshots SELECT id,1,'[]',NULL FROM jobs;
+INSERT INTO waits(job,attempt,reason,target,required,started_at)
+    SELECT id,1,'approval','workflow',1,updated_at FROM jobs WHERE state='approval';
+
+ALTER TABLE events RENAME TO original_events;
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, job INTEGER NOT NULL, attempt INTEGER NOT NULL,
+    session INTEGER, actor TEXT NOT NULL, kind TEXT NOT NULL, previous_state TEXT,
+    state TEXT NOT NULL, note TEXT, artifact TEXT, at TEXT NOT NULL,
+    cause INTEGER REFERENCES events(id), revision INTEGER NOT NULL,
+    reasons TEXT NOT NULL DEFAULT '[]', stop_requested INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(job,session) REFERENCES job_sessions, FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+INSERT INTO events(id,job,attempt,session,actor,kind,previous_state,state,note,artifact,at,revision)
+    SELECT e.id,e.job,1,e.session,s.agent,e.kind,
+           LAG(e.state) OVER (PARTITION BY e.job ORDER BY e.id),e.state,e.note,e.artifact,e.at,
+           ROW_NUMBER() OVER (PARTITION BY e.job ORDER BY e.id)
+    FROM original_events e JOIN sessions s ON s.id=e.session ORDER BY e.id;
+DROP TABLE original_events;
+UPDATE events SET state='waiting', reasons='["approval"]' WHERE state='approval';
+UPDATE events SET previous_state='waiting' WHERE previous_state='approval';
+CREATE INDEX events_by_job ON events(job,attempt,id);
+CREATE INDEX events_by_session ON events(session);
+UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
+"""
+
+
+def initialize(db, base):
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == VERSION:
+        return
+    if version:
+        raise ValueError("管理台帳の版がこの agokit と一致しません。")
+    # executescript would implicitly commit BEGIN IMMEDIATE before upgrading.
+    statement = ""
+    for line in (base + UPGRADE).splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            db.execute(statement)
+            statement = ""
+    if statement.strip() or db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("管理台帳の移行を完了できません。")
+    db.execute(f"PRAGMA user_version={VERSION}")

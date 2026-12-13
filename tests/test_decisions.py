@@ -169,6 +169,7 @@ class DecisionTests(OrganizationCase):
         handler = Mock(side_effect=ConnectionError)
         with self.assertRaises(ConnectionError):
             self.dispatch(request, handler)
+        self.assertEqual(self.run_cli("status", "--snapshot")["jobs"][0]["state"], "unknown")
         with self.assertRaises(OnHold):
             self.dispatch(request, handler)
         with connect(self.org) as ledger:
@@ -181,6 +182,7 @@ class DecisionTests(OrganizationCase):
             with self.assertRaises(ValueError):
                 manager.reconcile(self.use, "reviewer", True, "log:7")
             manager.reconcile(self.use, "secretary", True, "log:7")
+        self.assertEqual(self.run_cli("status", "--snapshot")["jobs"][0]["reasons"], ["approval"])
         self.assertIsNone(self.dispatch(request, handler))
         handler.assert_called_once()
 
