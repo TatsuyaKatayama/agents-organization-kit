@@ -11,3 +11,4 @@ dist/
 .env
 /tests/integration/card_game/runs/
 /tests/live/runs/
+/docs/*申し送り*.md
