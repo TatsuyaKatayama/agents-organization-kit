@@ -9,9 +9,10 @@ from pathlib import Path
 from . import coordination
 from .deployment import Deployment, definition
 from .dispatch import ask
-from .execution import Access, ExecutionContext, ToolExecutor, VersionRef
+from .execution import ExecutionContext, ToolExecutor, VersionRef
 from .ledger import connect
 from .organization import Organization, validate_id
+from .permissions import PermissionManager
 
 
 @dataclass(frozen=True)
@@ -85,14 +86,7 @@ def _current_team(org, execution):
 
 def _workflow_context(ctx, name, path, job, agent):
     def check(execution, operation):
-        current = _current_team(ctx.org, execution)
-        coordination.allow(current, "procedures", execution.role_id, operation)
-        if ctx.execution is None:
-            if execution.role_id not in current.proposers:
-                return Access.DENY
-        elif ctx.execution.role_id != execution.role_id:
-            coordination.allow(current, "delegate", ctx.execution.role_id, execution.role_id)
-        return Access.ALLOW
+        return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
 
     executor = ToolExecutor(check)
     _, deployment = _deployment(ctx.org, ctx.team, ctx.role)

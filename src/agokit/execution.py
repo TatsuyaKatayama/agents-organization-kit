@@ -4,6 +4,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
+from inspect import isawaitable
+from uuid import uuid4
 
 
 def _required(*values: str) -> None:
@@ -131,6 +133,14 @@ class Access(Enum):
     DENY = "deny"
 
 
+@dataclass(frozen=True, slots=True)
+class PermissionResult:
+    access: Access
+    reasons: tuple[str, ...]
+    evidence_refs: tuple[str, ...]
+    checked_at: str
+
+
 class OnHold(ValueError):
     """A prerequisite is unresolved. The operation has not run."""
 
@@ -144,6 +154,8 @@ _RESERVED = {field.name for field in fields(ExecutionContext)} | {
     "approval",
     "approved",
     "approval_state",
+    "approval_id",
+    "use_id",
     "authority",
     "executor",
     "requester",
@@ -156,7 +168,7 @@ class ToolExecutor:
 
     def __init__(
         self,
-        check: Callable[[ExecutionContext, str], Access],
+        check: Callable[[ExecutionContext, str], Access | PermissionResult],
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
@@ -168,10 +180,14 @@ class ToolExecutor:
         if ctx.deadline <= self._clock():
             raise TimeoutError("操作の実行期限を過ぎています。")
         result = self._check(ctx, operation)
+        reason = ""
+        if isinstance(result, PermissionResult):
+            reason = " ".join(result.reasons)
+            result = result.access
         if result is Access.HOLD:
-            raise OnHold(f"{operation} の前提条件を確認できません。")
+            raise OnHold(reason or f"{operation} の前提条件を確認できません。")
         if result is not Access.ALLOW:
-            raise ValueError(f"{operation} は許可されていません。")
+            raise ValueError(reason or f"{operation} は許可されていません。")
 
     def _deadline(self, timeout: timedelta | None) -> datetime:
         # Legacy Python workflows have no overall time limit.
@@ -246,3 +262,38 @@ class ToolExecutor:
             raise ValueError("実行情報・権限・承認は業務引数に指定できません。")
         self.authorize(ctx, ctx.call_path[-1])
         return handler(ctx, **args)
+
+    @staticmethod
+    def new_use_id() -> str:
+        """Allocate once per intended action, including all notifications of that action."""
+        return uuid4().hex
+
+    async def execute_approved(self, org, ctx, approval_id, use_id, handler, /, **args):
+        """Reserve before dispatch. Never hold the SQLite writer lock across an external call."""
+        from .decisions import ApprovalManager, ApprovalTarget
+        from .ledger import connect
+
+        if _RESERVED.intersection(args):
+            raise ValueError("実行情報・権限・承認は業務引数に指定できません。")
+        with connect(org) as ledger:
+            if (
+                org.name != ctx.organization_id
+                or ledger._job(ctx.job_id)["project"] != ctx.project_id
+            ):
+                raise ValueError("承認対象の組織・案件が異なります。")
+            self.authorize(ctx, ctx.call_path[-1])
+            target = ApprovalTarget.for_operation(ctx, args)
+            if not ApprovalManager(ledger).consume(approval_id, target, use_id):
+                return None
+        # An exception, cancellation or crash leaves an unresolved use for reconciliation.
+        result = handler(ctx, **args)
+        if isawaitable(result):
+            result = await result
+        state = result.get("state") if isinstance(result, dict) else None
+        if state is not None and state not in ("completed", "failed", "cancelled"):
+            raise OnHold("外部処理が未確定です。行使記録を照合してください。")
+        with connect(org) as ledger:
+            ApprovalManager(ledger)._finish(
+                use_id, state in (None, "completed"), ctx.executor_id, state or "handler_returned"
+            )
+        return result
