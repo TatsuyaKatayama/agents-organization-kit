@@ -55,6 +55,23 @@ CREATE TABLE IF NOT EXISTS votes (
     job INTEGER REFERENCES jobs, role TEXT, agent TEXT NOT NULL, accepted INTEGER NOT NULL,
     reason TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (job,role)
 );
+CREATE TABLE IF NOT EXISTS approvals (
+    id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs, operation TEXT NOT NULL,
+    target TEXT NOT NULL, state TEXT NOT NULL, requested_at TEXT NOT NULL, resolved_at TEXT,
+    expires_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_approval ON approvals(job,operation,target)
+    WHERE state IN ('pending','approved');
+CREATE TABLE IF NOT EXISTS decisions (
+    id INTEGER PRIMARY KEY, job INTEGER NOT NULL REFERENCES jobs,
+    approval INTEGER REFERENCES approvals, role TEXT NOT NULL, agent TEXT NOT NULL,
+    kind TEXT NOT NULL, reason TEXT NOT NULL, evidence TEXT NOT NULL,
+    delegation TEXT, at TEXT NOT NULL, UNIQUE(approval,agent), UNIQUE(approval,role)
+);
+CREATE TABLE IF NOT EXISTS approval_uses (
+    id TEXT PRIMARY KEY NOT NULL, approval INTEGER NOT NULL UNIQUE REFERENCES approvals,
+    state TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, checked_by TEXT, evidence TEXT
+);
 CREATE TABLE IF NOT EXISTS trials (
     run INTEGER NOT NULL REFERENCES quality_runs, project TEXT PRIMARY KEY REFERENCES projects,
     variant TEXT NOT NULL, scenario TEXT NOT NULL, attempt INTEGER NOT NULL,
@@ -220,7 +237,21 @@ class Ledger:
 
             result["workflow"] = dict(flow)
             result["decision_policy"] = policy(self, job, flow)
+            result["approvals"] = self.rows("SELECT * FROM approvals WHERE job=? ORDER BY id", job)
+            result["decisions"] = self.rows("SELECT * FROM decisions WHERE job=? ORDER BY id", job)
+            result["uses"] = self.rows(
+                """SELECT u.* FROM approval_uses u JOIN approvals a ON u.approval=a.id
+                   WHERE a.job=? ORDER BY u.started_at""",
+                job,
+            )
+            # Keep pre-upgrade ballots readable without promoting them to new authorizations.
             result["votes"] = self.rows("SELECT * FROM votes WHERE job=? ORDER BY at", job)
+            result["votes"] += self.rows(
+                """SELECT d.job,role,agent,kind='accept' AS accepted,reason,at
+                   FROM decisions d JOIN approvals a ON d.approval=a.id
+                   WHERE d.job=? AND a.operation='workflow.decide' ORDER BY d.id""",
+                job,
+            )
         result["children"] = [
             r[0] for r in self.db.execute("SELECT id FROM jobs WHERE parent=? ORDER BY id", (job,))
         ]

@@ -53,6 +53,32 @@ class CoordinationTest(OrganizationCase):
         self.vote("secretary", error=True)
         self.assertEqual(self.vote("planner", "reject")["state"], "failed")
 
+    def test_revoked_vote_is_not_counted_at_finalization(self):
+        self.policy(decision={"rule": "majority", "voters": ["secretary", "reviewer", "planner"]})
+        self.execute()
+        self.vote("reviewer")
+        self.policy(decision={"rule": "majority", "voters": ["secretary", "planner"]})
+        self.assertIn("決裁権", self.vote("planner", error=True))
+        job = self.run_cli("job", "show", "1")
+        self.assertEqual(job["state"], "approval")
+        self.assertEqual(len(job["decisions"]), 1)
+
+    def test_changed_artifact_requires_new_votes(self):
+        self.policy(
+            decision={"rule": "unanimous", "voters": ["reviewer", "planner"]},
+            artifacts=["result.txt"],
+        )
+        self.execute()
+        path = Path("workspaces/test/result.txt")
+        path.write_text("v1")
+        self.vote("reviewer")
+        path.write_text("v2")
+        self.assertEqual(self.vote("planner")["state"], "approval")
+        self.assertEqual(self.vote("reviewer")["state"], "completed")
+        job = self.run_cli("job", "show", "1")
+        self.assertEqual([a["state"] for a in job["approvals"]], ["superseded", "used"])
+        self.assertEqual(len(job["decisions"]), 3)
+
     def test_replaced_approver_cannot_exercise_old_decision(self):
         self.policy()
         self.execute()

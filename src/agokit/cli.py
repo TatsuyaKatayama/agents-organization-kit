@@ -106,7 +106,7 @@ def parser():
     review.add_argument("--by", dest="role", default="secretary")
     review.add_argument("--reason", required=True)
     review.set_defaults(action="decide")
-    from .coordination import delegate
+    from .coordination import delegate, reconcile, revoke
 
     assign = flows.add_parser("delegate", help="単独決裁を許可された代理に委譲")
     assign.add_argument("job", type=int)
@@ -114,6 +114,17 @@ def parser():
     assign.add_argument("--to", required=True)
     assign.add_argument("--reason", required=True)
     assign.set_defaults(action="extension", handler=delegate)
+    withdraw = flows.add_parser("revoke", help="対象ジョブの決裁権の委譲を撤回")
+    withdraw.add_argument("job", type=int)
+    withdraw.add_argument("--by", dest="role", required=True)
+    withdraw.add_argument("--reason", required=True)
+    withdraw.set_defaults(action="extension", handler=revoke)
+    check = flows.add_parser("reconcile", help="結果不明の処理を照合して根拠を記録")
+    check.add_argument("job", type=int)
+    check.add_argument("outcome", choices=("succeeded", "failed"))
+    check.add_argument("--by", dest="role", required=True)
+    check.add_argument("--evidence", required=True)
+    check.set_defaults(action="extension", handler=reconcile)
 
     projects = commands.add_parser("project", help="案件と作業場所").add_subparsers(required=True)
     create = projects.add_parser("create", help="案件を登録し作業場所を作成")
