@@ -1,0 +1,282 @@
+"""Command line interface used by people and by the secretary."""
+
+import argparse
+import asyncio
+import json
+import sqlite3
+import sys
+from importlib.metadata import version
+from pathlib import Path
+
+import yaml
+
+from .deployment import Deployment, deployments
+from .ledger import STATES, connect
+from .organization import Organization, initialize
+
+
+def parser():
+    cli = argparse.ArgumentParser(prog="agokit", description="組織・案件・作業履歴の管理")
+    cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
+    cli.add_argument("--json", action="store_true", help="JSON で出力")
+    commands = cli.add_subparsers(required=True)
+    from . import authoring, environments
+
+    environments.register(commands)
+
+    init = commands.add_parser("init", help="空のディレクトリに組織を作成")
+    init.add_argument("path", type=Path, nargs="?", default=Path("."))
+    commands.add_parser("status", help="組織と活動の概要").set_defaults(action="status")
+    quality = commands.add_parser("quality", help="影響分析と比較試験").add_subparsers(
+        required=True
+    )
+    impact = quality.add_parser("impact")
+    impact.add_argument("skill")
+    impact.set_defaults(action="quality_impact")
+    check = quality.add_parser("check", help="指定スキルの影響を受ける各チームの試験を実行")
+    check.add_argument("skill")
+    check.add_argument("--repeat", type=int, default=1)
+    check.set_defaults(action="quality_check")
+    trial = quality.add_parser("run", help="組織のテスト用ワークフローを実行")
+    trial.add_argument("team")
+    trial.add_argument("--repeat", type=int, default=1)
+    trial.set_defaults(action="quality_run")
+    results = quality.add_parser("show")
+    results.add_argument("run", type=int)
+    results.set_defaults(action="quality_show")
+    compare = quality.add_parser("compare")
+    compare.add_argument("before", type=int)
+    compare.add_argument("after", type=int)
+    compare.set_defaults(action="quality_compare")
+    releases = commands.add_parser("package", help="チームの配布・更新・復元").add_subparsers(
+        required=True
+    )
+    pack = releases.add_parser("build", help="配布用ZIPを新規作成")
+    pack.add_argument("team")
+    pack.add_argument("output", type=Path)
+    pack.set_defaults(action="package_build")
+    inspect = releases.add_parser("show", help="内容と整合性の検査")
+    inspect.add_argument("archive", type=Path)
+    inspect.set_defaults(action="package_show")
+    install = releases.add_parser("install", help="組織に取り込み")
+    install.add_argument("archive", type=Path)
+    install.add_argument("--update", action="store_true")
+    install.set_defaults(action="package_install")
+    restore = releases.add_parser("restore", help="直前の構成に復元")
+    restore.add_argument("team")
+    restore.set_defaults(action="package_restore")
+
+    targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
+    verify = targets.add_parser("check", help="配置と必要ツールの確認")
+    verify.add_argument("deployment")
+    verify.add_argument("--probe", action="store_true")
+    verify.set_defaults(action="extension", handler=environments.check_deployment)
+    targets.add_parser("list", help="配置一覧").set_defaults(action="deployments")
+    inspect = targets.add_parser("show", help="起動せずに配置と共有スキルを確認")
+    inspect.add_argument("deployment")
+    inspect.set_defaults(action="deployment")
+    ask = commands.add_parser("ask", help="ローカルの ACP 担当者に1件依頼")
+    ask.add_argument("deployment")
+    ask.add_argument("task")
+    ask.add_argument("--project", required=True)
+    ask.add_argument("--parent", type=int)
+    ask.add_argument("--timeout", type=int, default=120, help="待ち時間の上限（秒）")
+    ask.set_defaults(action="ask")
+
+    teams = commands.add_parser("team", help="チーム構成と権限").add_subparsers(required=True)
+    teams.add_parser("list").set_defaults(action="teams")
+    team = teams.add_parser("show")
+    team.add_argument("team")
+    team.set_defaults(action="team")
+    flows = commands.add_parser("workflow", help="Python ワークフロー").add_subparsers(
+        required=True
+    )
+    flows.add_parser("list").set_defaults(action="workflows")
+    authoring.register(commands, targets, teams, flows)
+    start = flows.add_parser("run", help="信頼できる組織の Python コードを実行")
+    start.add_argument("name")
+    start.add_argument("task")
+    start.add_argument("--project", required=True)
+    start.add_argument("--team", required=True)
+    start.add_argument("--by", dest="role", default="secretary")
+    start.set_defaults(action="workflow")
+    review = flows.add_parser("decide", help="成果を確認して採否を記録")
+    review.add_argument("job", type=int)
+    review.add_argument("choice", choices=("accept", "reject"))
+    review.add_argument("--by", dest="role", default="secretary")
+    review.add_argument("--reason", required=True)
+    review.set_defaults(action="decide")
+    from .coordination import delegate
+
+    assign = flows.add_parser("delegate", help="単独決裁を許可された代理に委譲")
+    assign.add_argument("job", type=int)
+    assign.add_argument("--by", dest="role", required=True)
+    assign.add_argument("--to", required=True)
+    assign.add_argument("--reason", required=True)
+    assign.set_defaults(action="extension", handler=delegate)
+
+    projects = commands.add_parser("project", help="案件と作業場所").add_subparsers(required=True)
+    create = projects.add_parser("create", help="案件を登録し作業場所を作成")
+    create.add_argument("project", help="例: cfd-01")
+    create.set_defaults(action="create_project")
+    projects.add_parser("list", help="案件一覧").set_defaults(action="projects")
+
+    sessions = commands.add_parser("session", help="対話の記録").add_subparsers(required=True)
+    start = sessions.add_parser("open", help="セッションを記録")
+    start.add_argument("project")
+    start.add_argument("--agent", help="省略時は秘書")
+    start.add_argument("--external-id", help="実行基盤側の識別子")
+    start.set_defaults(action="open_session")
+    listing = sessions.add_parser("list", help="セッション一覧")
+    listing.add_argument("--project")
+    listing.set_defaults(action="sessions")
+    close = sessions.add_parser("close", help="台帳でセッションを終了")
+    close.add_argument("session", type=int)
+    close.set_defaults(action="close_session")
+    resume = sessions.add_parser("resume", help="既存のACPセッションを再開")
+    resume.add_argument("source", type=int)
+    resume.add_argument("task")
+    resume.add_argument("--handoff", help="復元の代わりに要約を渡して新規セッションを開始")
+    resume.add_argument("--timeout", type=int, default=120)
+    resume.set_defaults(action="resume")
+    usage = commands.add_parser("usage", help="ACPが報告したトークン数・費用")
+    usage.add_argument("--session", type=int, help="再開分を含むセッション系列")
+    usage.add_argument("--agent")
+    usage.add_argument("--project")
+    usage.set_defaults(action="usage")
+
+    jobs = commands.add_parser("job", help="ジョブと活動履歴").add_subparsers(required=True)
+    new = jobs.add_parser("create", help="ジョブを登録")
+    new.add_argument("title")
+    new.add_argument("--parent", type=int)
+    new.set_defaults(action="create_job")
+    listing = jobs.add_parser("list", help="ジョブ一覧")
+    listing.add_argument("--project")
+    listing.add_argument("--state", choices=STATES)
+    listing.set_defaults(action="jobs")
+    show = jobs.add_parser("show", help="子ジョブと履歴を表示")
+    show.set_defaults(action="show_job")
+    attach = jobs.add_parser("attach", help="セッションを追加")
+    attach.set_defaults(action="attach")
+    update = jobs.add_parser("update", help="進捗や成果物を記録")
+    for cmd in (show, attach, update):
+        cmd.add_argument("job", type=int)
+    for cmd in (new, attach, update):
+        cmd.add_argument("--session", type=int, required=True)
+    update.add_argument("state", choices=STATES)
+    update.add_argument("--note")
+    update.add_argument("--artifact", help="成果物への参照")
+    update.set_defaults(action="update_job")
+    return cli
+
+
+def run(args):
+    if "path" in args:
+        result = initialize(args["path"])
+        org = Organization.load(Path(result["root"]))
+        with connect(org):
+            return result
+
+    action = args.pop("action")
+    if action == "package_show":
+        from .packages import unpack
+
+        return unpack(args["archive"].read_bytes())[0]
+    org = Organization.load(Path.cwd())
+    if action == "usage":
+        from .usage import report
+
+        return report(org, **args)
+    if action == "resume":
+        from .dispatch import resume_session
+
+        return asyncio.run(resume_session(org, **args))
+    if action == "extension":
+        handler = args.pop("handler")
+        return handler(org, **args)
+    if action.startswith("quality_"):
+        from .quality import check_skill, compare, evaluate, impact, report
+
+        if action == "quality_impact":
+            return impact(org, **args)
+        if action == "quality_check":
+            return asyncio.run(check_skill(org, **args))
+        if action == "quality_show":
+            return report(org, **args)
+        if action == "quality_compare":
+            return compare(org, **args)
+        return asyncio.run(evaluate(org, **args))
+    if action.startswith("package_"):
+        from .packages import build, install, restore
+
+        if action == "package_build":
+            return build(org, **args)
+        if action == "package_restore":
+            return restore(org, **args)
+        return install(org, args["archive"].read_bytes(), update=args["update"])
+    if action == "deployments":
+        return deployments(org)
+    if action == "deployment":
+        return Deployment.load(org, args["deployment"]).summary()
+    if action in ("teams", "team", "workflow", "decide", "workflows"):
+        from .workflows import Team, decide, run_workflow
+
+        if action == "teams":
+            return [
+                vars(Team.load(org, p.stem)) for p in sorted((org.root / "teams").glob("*.yaml"))
+            ]
+        if action == "team":
+            return vars(Team.load(org, args["team"]))
+        if action == "workflows":
+            return [{"name": p.stem} for p in sorted((org.root / "workflows").glob("*.py"))]
+        if action == "decide":
+            return decide(org, accepted=args.pop("choice") == "accept", **args)
+        return asyncio.run(run_workflow(org, **args))
+    if action == "ask":
+        from .dispatch import ask
+
+        return asyncio.run(ask(org, **args))
+    with connect(org) as ledger:
+        if action == "update_job" and ledger.workflow_owner(args["job"]):
+            raise ValueError("ワークフローの判定には workflow decide を使ってください。")
+        return getattr(ledger, action)(**args)
+
+
+def line(row):
+    return "  ".join(f"{key}={value}" for key, value in row.items() if value is not None)
+
+
+def display(result):
+    if isinstance(result, list):
+        return "\n".join(map(line, result)) or "該当なし"
+    lines = []
+    for key, value in result.items():
+        if key == "events":
+            lines.append("events:")
+            lines.extend(f"  {line(event)}" for event in value)
+        elif value is not None:
+            if isinstance(value, (list, dict)):
+                value = json.dumps(value, ensure_ascii=False)
+            lines.append(f"{key}: {value}")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    args = vars(parser().parse_args(argv))
+    is_test = args.get("action") in ("quality_run", "quality_check", "extension")
+    as_json = args.pop("json")
+    try:
+        result = run(args)
+    except (ValueError, OSError, sqlite3.Error, yaml.YAMLError) as exc:
+        error = json.dumps({"error": str(exc)}, ensure_ascii=False) if as_json else f"agokit: {exc}"
+        print(error, file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False) if as_json else display(result))
+    if is_test and isinstance(result, dict) and result.get("ok") is False:
+        return 1
+    if isinstance(result, dict) and "stop_reason" in result and result["stop_reason"] != "end_turn":
+        return 1
+    return 0

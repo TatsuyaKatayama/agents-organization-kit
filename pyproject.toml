@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agents-organization-kit"
+version = "0.1.0"
+description = "Local organization and job management for AI agent teams"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["PyYAML>=6,<7", "agent-client-protocol>=1.1,<1.2"]
+
+[project.urls]
+Repository = "https://github.com/TatsuyaKatayama/agents-organization-kit"
+Releases = "https://github.com/TatsuyaKatayama/agents-organization-kit/releases"
+
+[project.scripts]
+agokit = "agokit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+agokit = ["templates/*.md"]
+
+[tool.ruff]
+line-length = 100

@@ -1,0 +1,13 @@
+.venv/
+.venv-linux/
+.uv-cache/
+.ruff_cache/
+__pycache__/
+*.egg-info/
+*.py[cod]
+build/
+dist/
+.agokit/
+.env
+/tests/integration/card_game/runs/
+/tests/live/runs/

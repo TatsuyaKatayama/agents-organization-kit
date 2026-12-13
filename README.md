@@ -1,0 +1,447 @@
+# Agents Organization Kit（agokit）
+
+秘書エージェント一人から始められる、ローカルの組織・案件管理 CLI です。
+ユーザーと秘書が同じコマンドで、案件の作業場所、担当者のセッション、ジョブの進捗を確認できます。
+
+秘書からローカルの担当者に ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
+秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
+
+[v0.1.0 リリースノート](CHANGELOG.md) ・ [基本設計](docs/設計書.md) ・ [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0)
+
+CLI だけを使う場合は、Python 3.11 以上の仮想環境でダウンロードした wheel をインストールします。
+
+```console
+python -m pip install agents_organization_kit-0.1.0-py3-none-any.whl
+agokit --version
+agokit init MyOrganization
+cd MyOrganization
+agokit status
+```
+
+サンプルも試す場合は、次のようにリリース版を取得し、利用する OS の手順に進みます。
+
+```console
+git clone --branch v0.1.0 https://github.com/TatsuyaKatayama/agents-organization-kit.git
+cd agents-organization-kit
+```
+
+## Windows で始める
+
+Python 3.11 以上と Git を使います。本体のリポジトリで、以下を PowerShell から実行します。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+$env:Path = "$PWD\.venv\Scripts;$env:Path"
+agokit init ..\MyOrganization
+Set-Location ..\MyOrganization
+agokit status
+```
+
+PATH の変更はその PowerShell でのみ有効です。別のアプリで CLI が見つからない場合は、
+本体側の `.venv\Scripts\agokit.exe` の絶対パスを指定してください。
+
+## WSL で始める
+
+WSL では Linux 用の仮想環境を別に用意します。Python 3.11 以上と venv が必要です。
+
+```bash
+python3 -m venv .venv-linux
+source .venv-linux/bin/activate
+python -m pip install -e .
+agokit init ../MyOrganization
+cd ../MyOrganization
+agokit status
+```
+
+`init` の引数は新規または空のディレクトリです（`.git` のみ残っていても可）。
+省略すると現在のディレクトリを使います。初期化済みの組織では再実行せず、`agokit status` で確認します。
+同じ台帳に Windows と WSL の両方から同時に書き込む運用は未検証です。
+
+## 秘書に業務を依頼する
+
+作成した **MyOrganization** を Codex などで開き、以下のように依頼します。
+
+> agents/secretary.md を読んで、私の指示に従ってください。
+> cfd-01 という案件を作り、「計算条件の確認」をジョブとして登録してください。
+
+秘書の指示は `agents/secretary.md`、CLI の操作手順は共有の
+`skills/agokit-management/SKILL.md` にあります。業務別の指示やスキルは組織側で管理します。
+
+### CLI で同じ操作を試す
+
+新しい組織での例です。コマンドが返すセッション ID とジョブ ID を使ってください。
+
+```console
+agokit project create cfd-01
+agokit session open cfd-01
+agokit job create "計算条件の確認" --session 1
+agokit job update 1 running --session 1
+agokit job update 1 approval --session 1 --note "境界条件の変更について承認待ち"
+agokit job list --project cfd-01
+agokit --json job show 1
+```
+
+承認後、実際に確認を終えて `workspaces/cfd-01/report.md` を用意した場合の例です。
+
+```console
+agokit job update 1 completed --session 1 --artifact report.md
+agokit session close 1
+```
+
+- 案件 ID は英小文字か数字で始まる64文字以内の英小文字・数字・`-`・`_` です。Windows の予約名は使えません。
+- `session open` は既定で秘書を担当にします。別の担当者は `agents/<ID>.md` を定義し、`--agent <ID>` で指定します。
+- 子ジョブは `job create` に `--parent <親ID>` を付けて作成します。子を終了してから親を終了します。
+- 同一案件内の引き継ぎには `agokit job attach <ジョブID> --session <新セッションID>` を使います。
+- `completed`、`failed`、`cancelled` は終了状態です。成果物は参照先を記録し、存在や品質の確認は担当者が行います。
+- 詳細は `agokit --help` と各サブコマンドの `--help` で確認できます。機械処理には `agokit --json status` のように指定します。
+
+## ACP で担当者に依頼する
+
+### ローカルで試す
+
+本体のルートで仮想環境を有効にし、以下を実行します。Windows では
+`$env:Path = "$PWD\.venv\Scripts;$env:Path"` でも同じ手順を試せます。
+デモ担当者は別プロセスで動き、受け取った指示をそのまま返します。LLM や外部サービスは使用しません。
+
+```console
+agokit init ../DemoOrg
+python examples/add_echo.py ../DemoOrg
+cd ../DemoOrg
+agokit project create demo
+agokit deployment show checker-local
+agokit ask checker-local "計算条件を確認してください" --project demo
+agokit session list
+agokit job show 1
+```
+
+出力には、作業場所 `demo`、担当者の指示、共有スキル `review` と依頼文が含まれます。
+秘書専用の `agokit-management` は含まれません。デモ設定は実行した Python とサンプルの
+絶対パスを参照します。本体を移動した場合は `runtimes/echo.yaml` を修正してください。
+
+### 実際の担当者の配置
+
+担当者の定義、配置、接続先を別々に変更できます。上記のデモでは以下を作成します。
+
+| ファイル | 内容 |
+|---|---|
+| `agents/checker.md` | 担当者の指示と `skills: [review]` |
+| `skills/review/SKILL.md` | 共有手順。依存先があればフロントマターの `requires: [base]` などで指定 |
+| `deployments/checker-local.yaml` | `agent: checker`、`host: local`、`runtime: echo` |
+| `runtimes/echo.yaml` | 接続方式と実行ファイル、引数 |
+
+実際の ACP 対応プログラムを使う場合は、例えば `runtimes/local-agent.yaml` を次の形式で作成し、
+配置の `runtime` を `local-agent` に変更します。コマンドは導入済みのアダプターに合わせてください。
+
+```yaml
+protocol: acp
+transport: stdio
+command: ['/absolute/path/to/acp-agent', '--stdio']
+```
+
+- `local` は CLI を実行している OS です。Windows と WSL ではそれぞれのパスを使います。
+  `deployment show` は起動せずにコマンド、抽出対象、構成のハッシュを表示します。
+- `ask` は案件のワークスペースを作業ディレクトリとして指定のプログラムを起動します。
+  **信頼するプログラム・組織定義だけを使用してください。** ACP の権限要求は自動承認しません。
+  子プロセス自体は OS の実行ユーザー権限で動きます。コマンドや引数に認証情報を書かないでください。
+- 共有スキルは `SKILL.md` の本文を依存順で一度ずつ読み、担当者の指示と合わせて最初のプロンプトに
+  含めます。スクリプトや添付資料の配布は未対応です。循環参照や欠落があれば起動前に停止します。
+- 一度の `ask` で新しいセッションとジョブを作成し、応答後に接続を閉じます。
+  `--parent` で同じ案件の親ジョブを指定できます。`--timeout` は秒単位で既定値は120です。
+- 依頼文はジョブ名として保存されます。応答本文は CLI に返し、台帳には通知種別と終了理由を記録します。
+  `end_turn` は `approval`（承認待ち）です。タイムアウトは `unknown` とし、再実行前に結果を確認します。
+  `session list` の内部 ID でセッションを識別します。外部 ID は別プロセス間で重複する場合があります。
+
+デモの応答を秘書が確認して完了にする例です。実際の ID は台帳で確認してください。
+
+```console
+agokit session open demo
+agokit job attach 1 --session 2
+agokit job update 1 completed --session 2 --note "応答と共有スキルを確認済み"
+agokit session close 2
+```
+
+### Windows の秘書から WSL の Kiro Agent Server に依頼する
+
+上記の `DemoOrg` で、同じ確認担当に Kiro 用の配置を追加します。
+Windows 側で agokit を実行し、WSL 側では認証済みの [Kiro CLI の ACP](https://kiro.dev/docs/cli/acp/)
+を通じて Kiro Agent Server（V3）を起動します。Kiro Crew のインストールは不要です。
+PowerShell で配布名を確認し、`$distro` を実際の登録名に置き換えてください。
+
+```powershell
+wsl.exe --list --verbose
+$distro = 'Ubuntu'
+$kiro = (wsl.exe --distribution $distro --exec bash -lc 'command -v kiro-cli').Trim()
+agokit runtime add kiro --command wsl.exe --distribution $distro --exec $kiro acp --agent-engine v3 --auth-method cli
+agokit deployment add checker-kiro --agent checker --runtime kiro
+agokit deployment check checker-kiro --probe
+```
+
+この形式では `--exec` の直後に Linux の実行ファイルの絶対パスを指定します。
+`--probe` はそのファイルの存在と実行権限を確認します。認証やモデルの応答は次の実通信で確認します。
+依頼には担当者の指示と共有スキルが含まれ、利用料が発生する場合があります。
+
+```powershell
+$first = agokit --json ask checker-kiro '番号は371です。番号だけ返してください。' --project demo | ConvertFrom-Json
+$first.response
+agokit session resume $first.session '前回の番号に8を加え、結果だけ返してください。'
+```
+
+再開後の期待値は 379 です。Kiro CLI 2.34.0 の V3 では `session/load` で復元できました。
+利用量の通知がない場合、トークン数や費用は未報告として扱います。
+チームで使う場合は、役割に `reviewer=checker-kiro` のように配置を割り当てます。
+既存セッションは元の配置に紐づくため、接続先を変更するときは新しい依頼から始めます。
+
+## セッションの再開と利用量
+
+```console
+agokit session list --project demo
+agokit session resume 1 "先ほどの判定の根拠を説明してください"
+agokit --json usage --session 1
+agokit usage --project demo --agent checker
+```
+
+終了済み ACP セッションの最新の内部 ID を使います。プロセスを起動し直し、接続先が対応する
+`session/resume` または `session/load` を利用します。案件、作業ディレクトリ、配置と
+構成のハッシュを確認します。各ターンは別ジョブ・別の内部セッションとして記録し、
+外部 ID は維持します。再開は前のジョブの完了判定を変更しません。
+
+復元非対応のデモ、旧版の履歴、構成変更後は
+`agokit session resume 1 "次の依頼" --handoff "確認済みの条件"` で明示的に新規セッションへ
+引き継げます。共有するのは新しい構成の指示と要約、今回の依頼です。秘書アプリ自身の会話は対象外です。
+
+利用量は接続先の報告に基づきます。`tokens` は報告されたターン別値の合計、`context` は各ターンの
+直近のコンテキスト使用量と上限です。`session_costs` は各系列で最後に報告された累計費用を
+通貨ごとに加算します。未報告は JSON の null で、合計には含みません。
+`turns_with_tokens` と `sessions_with_cost` で報告件数も確認してください。
+試験の比較でも構成ごとの集計を表示します。利用料金の見積もりや請求確定は行いません。
+
+## ツール・実行環境・配置
+
+配置の任意項目 `environment: local-tools` は `environments/local-tools.yaml` を指します。
+その `tools: [python-version]` には利用できるツールの ID を列挙します。任意の
+`platforms: [windows, linux]` で対象 OS を絞れます。例の組織で以下を試せます。
+
+```console
+agokit environment list
+agokit tool list
+agokit deployment check checker-local
+agokit environment check local-tools --probe
+agokit tool run checker-local python-version --project demo
+```
+
+`tools/<ID>.yaml` の `command` はランタイムと同形式の固定コマンドです。確認用の
+`probe` と、その出力に必要な文字列 `expect` も指定できます。通常の配置確認と ACP 起動前は
+OS と実行ファイルを検査します。`--probe` とツール実行時は確認コマンドを組織ルートで実行します。
+業務コマンドは案件フォルダーで実行し、終了結果をジョブとして記録します。標準出力と標準エラーは
+先頭64 KiB まで返します。ワークフローでは配置済みの役割から `ctx.tool("python-version")`
+で呼び出せます。この許可リストの適用先は agokit 経由のツール実行です。外部製品のツール制限は
+各実行基盤でも設定してください。信頼済みの定義だけを使用します。
+
+## 秘書から組織を作る
+
+以前に初期化した組織では、秘書に「`agokit guide` の最新手順を読んで」と依頼します。
+既存のファイルは上書きしません。以下は新しい組織の例です。
+
+```console
+agokit skill add review --instructions "提出物を根拠と照らして判定する"
+agokit agent add checker --skill review --instructions "独立した検証担当"
+agokit runtime add local --command codex-acp
+agokit deployment add checker-local --agent checker --runtime local
+agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer
+agokit workflow create inspect --team analysis --step reviewer
+agokit workflow check inspect
+```
+
+`--command` の後ろは実行ファイルと引数です。実際の導入先に合わせてください。
+`--member` と `--step` は複数指定できます。ステップには役割名または既存手順名
+（例 `--step "@inspect"`）を使います。生成した Python は前工程の回答を次の工程へ渡し、
+子ジョブの決裁を人または秘書に残します。構文検査では実行時の挙動や安全性は判定できません。
+
+## チームと入れ子のワークフロー
+
+上のデモを作成した組織で、以下を試せます。以前のバージョンで作成したデモには新しい定義が
+含まれないため、別の空ディレクトリで作成してください。
+
+```console
+agokit team show demo
+agokit workflow list
+agokit workflow run request "条件確認" --team demo --project demo --by reviewer
+agokit job list --project demo
+```
+
+`request → review → ACP担当者` の三階層でジョブを作ります。`teams/demo.yaml` の
+`members` は役割と配置の対応、`proposers` は起案可能な役割、`approver` は決裁者です。
+現場の reviewer が起案した場合、秘書が出力を確認し、末端から順に以下のように採否を記録します。
+番号は例です。却下は `reject` を指定します。子の判定は親の判定と別に記録します。
+
+```console
+agokit workflow decide 4 accept --by secretary --reason "依頼との一致を確認"
+agokit workflow decide 3 accept --by secretary --reason "照合結果を確認"
+agokit workflow decide 2 accept --by secretary --reason "案件への採用を決定"
+```
+
+秘書が起案すると、このデモは文字列照合を行い子を自動判定します。最上位は承認待ちです。
+役割の指定は単一ユーザーの組織実験用であり、本人認証は行いません。
+
+`workflows/<名前>.py` に `async def run(ctx, task)` を定義し、文字列を返します。
+`await ctx.consult(役割, 質問)` で依頼、`await ctx.run(名前, 依頼文)` で子手順を起動し、
+`ctx.review(子ID, 真偽値, 理由)` で決裁、`ctx.note(内容, artifact=参照先)` で経過を記録します。
+出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。
+`await ctx.run("verify_case", task, role="verification")` では指定した担当者のセッションで
+Python 手順を実行します。LLM への問い合わせには `ctx.consult` を使います。
+同じ担当者との会話を続けるには、直前の応答の内部セッション ID を
+`await ctx.consult("reviewer", question, source=previous["session"])` として渡します。
+相談権限、案件、配置、構成の版を再確認し、復元できない場合は停止します。
+[Codex と KAS の往復テスト](tests/integration/dialogue/README.md)では、
+秘書が各担当者のセッションを分けたまま、相手の応答を次の依頼に渡します。
+**Python ファイルはローカルの権限で実行されます。** 信頼できるコードだけを実行してください。
+
+Windows と WSL で案件を共有する場合は同じ組織を各 OS のパスで開き、同時書き込みを避けます。
+実行コマンドはリストの代わりに `command: {windows: [...], linux: [...]}` と指定できます。
+それぞれの OS の CLI が現在のルートからワークスペースを解決します。
+
+## チームの調整方法と決裁
+
+`teams/demo.yaml` に任意で以下を追記できます。
+
+```yaml
+coordination:
+  consult: {secretary: [reviewer]}
+  delegate: {secretary: [reviewer]}
+  procedures: {secretary: [request, review], reviewer: [review]}
+  skills: {reviewer: [review]}
+  artifacts: [report.md]
+  decision:
+    rule: unanimous
+    voters: [secretary, reviewer]
+```
+
+- 相互調整は `consult` で相談可能な相手を、直接監督は `delegate` で作業を委任できる相手を指定します。
+  `procedures` は役割別の手順です。この3項目は省略した項目に限り従来通り制限しません。
+  指定すると列挙した組み合わせのみ許可します。
+- `skills` は共有スキルへの参照を検査します。技能の習熟度には別途テストが必要です。
+  `artifacts` は最上位の承認時に案件内で存在を確認するファイルです。内容は決裁者が確認します。
+- 最上位は `majority`（全有権者の過半数）、`unanimous`（全員一致）、または既定の
+  `single`（approver による単独決裁）です。子ジョブは従来通り approver が判定します。
+  `workflow decide` を役割ごとに実行します。同一担当者の重複投票はできません。
+  投票規則は起案時に保存し、可決または可決不能になった時点で確定します。
+- 単独決裁で `decision: {rule: single, delegates: [reviewer]}` と設定すると、
+  `agokit workflow delegate 1 --by secretary --to reviewer --reason "担当変更"`
+  により対象ジョブの決裁を一度だけ移せます。委譲・投票の履歴は `job show` で確認します。
+
+これらは単一ユーザーのワークフローで使う規則です。Python コードや直接の CLI 操作に対する
+OS レベルの権限制御は行いません。品質試験は代理投票をせず、未決の合議は未合格として扱います。
+
+## チームの配布・更新
+
+組織内で `agokit package build demo ../demo-v1.zip` を実行します。対象はチーム、配置、
+ランタイム定義、エージェント、依存先を含む共有 SKILL.md です。追加の資料、ワークフロー、
+環境定義、テスト等は `packages/demo.yaml` の `include` に相対パスで列挙します。
+実行バイナリとモデルは同梱しません。配布前にコマンドの絶対パスや設定値を確認してください。
+
+```console
+agokit package show ../demo-v1.zip
+agokit package install ../demo-v1.zip
+agokit package install ../demo-v2.zip --update
+agokit package restore demo
+```
+
+導入先は別の初期化済み組織です。ZIP のファイル一覧、SHA-256、依存関係を検査します。
+検査は提供者の身元を保証しません。導入時に内容を実行しません。
+更新で管理対象から外れたファイルは、他パッケージとの共有やローカルの編集がなければ撤去します。
+導入履歴と一つ前の構成は `.agokit/packages/` に保存します。更新中は他の書き込みを止めてください。
+
+### 講習会チームの変換
+
+本体のリポジトリで、講習会の配布元を指定します。出力先は空の別ディレクトリです。
+
+```console
+python examples/import_workshop.py ../kiro-crew-assets-ocae2026 ../WorkshopOrg
+cd ../WorkshopOrg
+agokit team show openfoam
+agokit package build openfoam ../openfoam.zip
+```
+
+6名の指示と11件の共有スキルを取り込みます。元の Kiro Crew 固有の指示は残るため、
+利用する実行基盤のコマンド、ツール権限、コンテナ、作業場所を実行前に調整してください。
+`agokit environment check workshop --probe` で講習用 Docker イメージを確認できます。
+Kiro の allowedTools は移行時の参考情報です。元の利用条件と出典は `licenses/openfoam/` に収録します。
+
+## スキル変更時のテストと組織の比較
+
+デモ組織では `agokit quality check review` が ACP での共有スキルの受け渡しを検査します。
+講習会の変換先では次のように実行できます。試験用のコピーで変更を試してください。
+
+```console
+agokit quality impact openfoam-common-ops
+agokit quality check openfoam-common-ops
+agokit quality show 1
+agokit quality run openfoam
+agokit quality compare 1 2
+```
+
+- `impact` は共有スキルの直接・間接の参照と配置から、対象チーム、配布対象のワークフロー、
+  試験定義の有無を示します。動的な Python 参照は解析しません。
+- `check` は対象チームごとに試験を実行します。未実施、試験未定義の対象チーム、失敗が
+  ある場合は終了コード 1 を返します。`run` はチームを直接指定します。
+- `tests/<チーム>.yaml` で `variants` に比較名とワークフロー名、`cases` に各試験の
+  入力文字列 `input` と期待文字列 `expected` を定義します。定義と関連する Python 手順は
+  `packages/<チーム>.yaml` の `include` に登録します。試験は秘書が起案し、期待値との完全一致で
+  採否を記録します。試験コードにも通常の業務と同じ実行権限があるため、信頼できる手順だけを使います。
+- 各試行で新規の `qa-*` 案件を作ります。`--repeat 3` で3回ずつ試せます。構成の版、所要秒数、
+  合格数、ジョブ数、ACP 依頼数、却下数を記録し、同じ入力と期待値の試験同士で比較します。
+  試行回数が違うときは、集計時間を比較する前に試行数を確認してください。
+
+講習会の例では、流入速度を10に固定した合成データを使います。単独の判定と、
+計算担当がファイルを書き検証担当が読み直す分業方式について、正常・規定違反・報告不一致を試します。
+この試験はファイルの受け渡しとスキルの必須記述を検査します。OpenFOAM の数値計算や
+LLM の判断精度を評価するものではありません。
+
+## 保存と共有
+
+定義の正本は組織の `organization.yaml`、`agents/`、`skills/` にあります。
+履歴は `.agokit/management.db`、案件のファイルは `workspaces/<案件ID>/` に保存します。
+後者二つは組織側の `.gitignore` で除外されるため、必要に応じて別途バックアップしてください。
+台帳は平文です。トークンなどの秘密情報を履歴に含めないでください。
+
+## 開発
+
+本体のリポジトリで、インストールした仮想環境の Python を使いテストします。
+
+```console
+python -m unittest discover -s tests -v
+```
+
+このコマンドには[カード選抜の結合テスト](tests/integration/card_game/README.md)も含まれます。
+ローカルの ACP モックを使い、9通りのチームで選抜結果、依頼経路、決裁者を検証します。
+実 LLM や API キーは不要です。実行記録を残して確認する場合は次のコマンドを使います。
+
+```console
+python -m tests.integration.card_game.cards
+```
+
+[実LLMの手動テスト](tests/live/README.md)では、秘書と Codex ACP を使い、組織作成から
+個別報告・選抜・現場起案・セッション再開後の再選抜までを試せます。
+[回答拒否と共有スキルの更新](tests/live/exceptions.md)も個別に確認できます。
+実行にはモデルの利用枠を使います。通常のテストと GitHub Actions は実LLMを呼びません。
+
+### GitHub Actions
+
+[Core tests](.github/workflows/ci.yml) は `feature/**`・`develop`・`main` への push と、
+`develop`・`main` 宛てのプルリクエストで実行します。Windows と Ubuntu のそれぞれで
+Python 3.11 と 3.14 を使い、パッケージのインストール、依存関係、CLI 起動、全テストを確認します。
+コードの静的検査と書式チェックは Ruff で行います。
+
+ローカルで同じ検査を行う場合は、本体をインストールした仮想環境で以下も実行します。
+
+```console
+python -m pip install ruff==0.17.7
+ruff check src tests examples
+ruff format --check src tests examples
+```
+
+安定版は `main` とリリースタグで管理します。開発時は `git switch develop` で開発ブランチへ移り、
+機能別に `feature/*` を切って検証後に `develop` へ統合します。
+
+[MIT License](LICENSE)

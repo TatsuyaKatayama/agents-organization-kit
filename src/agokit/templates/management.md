@@ -1,0 +1,87 @@
+---
+name: agokit-management
+description: agokit CLI で組織、案件、セッション、ジョブを確認・記録する。
+---
+
+# 案件の記録手順
+
+## 担当者の追加と Python 手順の作成
+
+ユーザーがチーム作成を依頼したら目的、成果物、起案者、決裁者を整理する。
+`agokit agent list`、`agokit skill list`、`agokit runtime list` を確認し、既存の資産を優先する。
+以下は例。作成だけを依頼されたときは実行せず、生成したファイルの場所と内容を報告する。
+
+1. `agokit skill add review --instructions "根拠と判定を返す"` で共有手順を用意する。
+2. `agokit agent add checker --skill review --instructions "成果物を独立に検証する"` で登録する。
+3. `agokit runtime add local --command codex-acp` と `agokit deployment add checker-local --agent checker --runtime local` で配置する。
+4. `agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer` で編成する。
+5. `agokit workflow create inspect --team analysis --step reviewer` で手順を生成する。
+   複数の --step は順次実行する。既存手順の呼び出しは --step "@inspect" と指定する。
+   前の回答を次の担当に渡してよいか、作業範囲と情報共有の条件を確認する。
+6. `agokit workflow check inspect` で構文を検査し、Python の内容と配置を確認する。
+   分岐や固有の評価基準は生成された手順を編集して反映する。配布には packages/ への追記が必要。
+
+組織のルートまたはその配下で実行する。構造化出力には `agokit --json status` のように
+サブコマンドの前に `--json` を付ける。例の名前と番号は実際の値に置き換える。
+
+1. `agokit project list` で既存案件を探し、新規なら `agokit project create cfd-01` で作る。
+2. `agokit session list --project cfd-01` で作業文脈を確認する。新しい対話には
+   `agokit session open cfd-01` を実行し、返された ID とワークスペースを使う。
+3. `agokit job create "解析条件を整理する" --session 1` で依頼を登録する。
+   子ジョブは `--parent` で親 ID を指定する。引き継ぐ場合は `agokit job attach 1 --session 2` で関連付ける。
+4. 作業開始時に `agokit job update 1 running --session 1` を実行する。
+   進捗は同じ状態に `--note` を添えて記録する。判断待ちは `approval`、失敗は `failed`、
+   中止は `cancelled`、状態が追えない場合は `unknown` とする。秘密情報は記録しない。
+5. 子ジョブと成果物を確認し、`agokit job update 1 completed --session 1 --artifact report.md`
+   で完了を記録する。成果物の参照先は案件のワークスペースを基準にする。
+6. `agokit job show 1` で履歴を確認する。対話の終了時には `agokit session close 1` で台帳を閉じる。
+
+`session open` と `session close` は台帳のみを操作する。秘書のアプリや会話はそのまま残る。
+完了・失敗・中止した仕事の再試行は新規ジョブに記録する。
+
+## ACP 担当者への依頼
+
+1. `agokit deployment list` と `agokit deployment show checker-local` で担当、起動コマンド、
+   共有スキルを確認する。ユーザーが信頼している実行基盤だけを使う。
+2. `agokit ask checker-local "条件を検証してください" --project cfd-01 --parent 1` のように依頼する。
+   親がない場合は `--parent` を省く。依頼文は台帳に残る。秘密情報は含めない。
+3. 応答本文はコマンドの出力で確認する。台帳には通知種別と終了理由が残る。
+   一回の依頼で ACP セッションは閉じる。承認待ちのジョブを秘書のセッションへ
+   `job attach` で関連付け、成果を確認してから `job update` で判定を記録する。
+4. 状態が unknown の場合は結果を確認するまで再実行しない。
+
+## セッション継続と利用量
+
+案件を確認して `agokit session list --project demo` の最新の内部 ID を使う。
+`agokit session resume 1 "続きの依頼"` で同じ外部セッションを復元する。
+復元できない場合に限り、共有してよい事実を要約して
+`agokit session resume 1 "次の依頼" --handoff "引き継ぎ要約"` で新しい文脈を開始する。
+この場合は以前の会話を復元したとは報告しない。利用量は `agokit --json usage --session 1` で
+取得し、報告のない費用やトークン数は不明と伝える。
+
+## チームとワークフロー
+
+`agokit team list` と `agokit workflow list` で候補を確認する。
+信頼済みの Python 手順を `agokit workflow run request "確認" --team demo --project demo --by reviewer`
+のように実行する。役割の指定はユーザーが認めた範囲に限る。担当者が起案した場合は
+`agokit job show 1` から子をたどり、決裁者が末端から順番に
+`agokit workflow decide 3 accept --by secretary --reason "提出条件を確認"` で採否を記録する。
+判断材料が足りなければ保留し、ユーザーに相談する。
+
+## 相談と決裁
+
+起案前に `team show` で相談・作業委任・技能・成果物の条件を確認する。相談には Python の
+`ctx.consult`、別担当の工程には `ctx.run(..., role=...)` を使う。
+`job show` の decision_policy と votes で必要な票と投票履歴を確認する。
+一人が他の役割の判断を推測して投票しない。単独決裁は許された候補に限って
+`agokit workflow delegate 1 --by secretary --to reviewer --reason "現場判断に委ねる"`
+のように当該案件のジョブ単位で委譲できる。
+
+## スキルの更新
+
+変更前に `agokit quality impact review` で依存先と試験定義を確認する。
+信頼できるテスト用組織で変更前後に `agokit quality check review` を実行し、
+各チームの試験 ID を `agokit quality compare 1 2` で比較する。
+未実施の項目や劣化を報告し、採用を決定してから配布する。
+導入先では `agokit package show` で内容を確認してから更新する。
+既存の組織は本体更新だけで定義ファイルが自動更新されないことに注意する。
