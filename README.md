@@ -338,6 +338,13 @@ coordination:
 - 単独決裁で `decision: {rule: single, delegates: [reviewer]}` と設定すると、
   `agokit workflow delegate 1 --by secretary --to reviewer --reason "担当変更"`
   により対象ジョブの決裁を一度だけ移せます。委譲・投票の履歴は `job show` で確認します。
+  委譲元は `agokit workflow revoke 1 --by secretary --reason "担当復帰"` で撤回できます。
+  合議中に必須成果物が変わると、その内容に対して改めて投票します。
+  更新前の台帳に残る投票途中の案件も、対象を確認して再投票してください。
+- 結果不明のワークフローは投票・委譲を保留します。現在の責任者が実行先や出力を照合し、
+  `agokit workflow reconcile 1 succeeded --by secretary --evidence "実行記録 run-42 と一致"`
+  で承認待ちに戻せます。失敗が確定した場合は `failed` を指定します。確認できない間は
+  `unknown` を維持します。未終了の子ジョブがあれば先に子の状態を確定します。
 
 これらは単一ユーザーのワークフローで使う規則です。Python コードや直接の CLI 操作に対する
 OS レベルの権限制御は行いません。品質試験は代理投票をせず、未決の合議は未合格として扱います。
