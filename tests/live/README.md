@@ -9,6 +9,8 @@
 | 1 組織作成 | 秘書 | CLI で案件、チーム、担当、共有スキル、配置を作成できる |
 | 2 個別報告 | A・B・C | 別々の ACP セッションで、各人が自分の ID と整数だけを正しく返す |
 | 3 選抜・決裁 | 秘書 | 降順の上位2人が配札と一致し、子3件と親1件を秘書が承認している |
+| 4 ボトムアップ | A が起案、秘書が決裁 | A が指定した相談順と実際の依頼順が一致し、秘書が上位2人を決裁する |
+| 5 変更・再判断 | 変更者と秘書 | 旧値を伝えずに変更者のセッションを復元し、当初の決裁を残して再選抜する |
 
 ## 準備
 
@@ -71,7 +73,61 @@ python tests/live/check.py verify $trial --command $node $adapter
 配置の版には起動パスや指示が含まれる。変更前の試験を検算する際は当時の定義を使う。
 どのモデルが実際に応答したかは接続先で別途確認する。秘書と担当者は同じユーザー権限を使うため、手札の非公開は依頼の分離と運用ルールによる。
 
+## 4　現場起案からの選抜
+
+手順1〜3とは**別の新しい試験組織**で始める。手順4だけでも実施できる。手順5は手順4の決裁済み組織を使う。
+準備の `$node`、`$adapter` を引き継ぎ、試験名を毎回変える。秘書に以下を依頼する。
+
+> 新しい試験名の下に手順1と同じ cards 案件、3人、配置を作ってください。起案は A のみ、決裁は秘書のみです。チームの coordination に consult: {A: [A, B, C]} と delegate: {} を指定してください。共有スキル card-report には通常の報告に加え、起案時は player、value と consult（他の2人の ID を希望順に各1回ずつ並べた配列）の3項目、変更時は player、previous（会話から思い出した旧整数）、value（新整数）の3項目だけを返すように記してください。旧値が不明なら推測は禁止です。構成確認までで止めてください。
+
+構成を確認したら以下を順に実行する。実行時だけ手順2と同じ Codex 設定を使用する例を示す。
+
+```powershell
+$trial = "trial03"
+python tests/live/check.py bottomup $trial --command $node $adapter
+
+function Invoke-CardTrial([ValidateSet('propose','change')]$Stage) {
+    $saved = $env:CODEX_CONFIG
+    try {
+        $env:CODEX_CONFIG = '{"sandbox_mode":"read-only","approval_policy":"never","model_reasoning_effort":"low","web_search":"disabled"}'
+        python tests/live/check.py $Stage $trial --live --command $node $adapter
+    } finally {
+        $env:CODEX_CONFIG = $saved
+    }
+}
+
+Invoke-CardTrial propose
+```
+
+`propose` は最大3回の ACP 依頼を送る。Python 手順が A の権限で開始し、A に自身のカードと起案依頼を送る。
+A の回答で B と C の相談順が決まる。指定が不正な場合は他の人に依頼せず中断する。
+各人には10〜49から重複なく1枚ずつ配る。手順3の秘書への依頼に「A が起案し、consult の順に相談したことも確認してください」を加え、初回の選抜と決裁を行う。
+
+```powershell
+python tests/live/check.py review $trial --command $node $adapter
+```
+
+## 5　変更者の会話を再開し、秘書が再選抜
+
+初回の検算後、同じシェルで次を実行する。最下位者の初回セッションに増分だけを伝える。
+復元失敗時は停止し、新規セッションや要約での引き継ぎは行わない。
+
+```powershell
+Invoke-CardTrial change
+```
+
+この段階の ACP 依頼は1回。増分を50に固定し、選抜メンバーが必ず入れ替わるようにしている。秘書には以下を依頼する。
+
+> reports.json、selection.json と新しい change.json を読み、変更者の旧値と50の増加を確認してください。ほかの人の値を維持して再選抜し、reselection.json に初回と同じ形式で上位2人を記録してください。変更の子ジョブ、親 reconsider の順に秘書として根拠付きで決裁してください。初回ファイルと決裁は保存し、追加の ACP 依頼はしないでください。不整合があれば保留してください。
+
+```powershell
+python tests/live/check.py verify-change $trial --command $node $adapter
+```
+
+変更後は `verify-change` が初回と変更後をまとめて検算する。元の外部 ID、継続元、系列、復元方式、変更内容、選抜と決裁を照合する。
+ワークフロー内の継続依頼には、相談権限の検査後に `agokit.dispatch.ask` の `source` と `parent` を使う。
+
 ## 記録
 
-実施日、対象の版、実行環境、3段階の結果、ACP 依頼数、報告された利用量、未確認点だけを [results.md](results.md) に追記する。
+実施日、対象の版、実行環境、実施した段階の結果、ACP 依頼数、報告された利用量、未確認点だけを [results.md](results.md) に追記する。
 出力されなかった費用やトークン数は不明と記す。台帳、会話ログ、セッション ID、端末固有のパスは公開しない。

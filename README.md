@@ -374,7 +374,7 @@ python -m unittest discover -s tests -v
 python -m tests.integration.card_game.cards
 ```
 
-実際の秘書と Codex ACP で組織作成・個別報告・上位2名の選抜を試す場合は、
+実際の秘書と Codex ACP で組織作成・個別報告・上位2名の選抜・現場起案・セッション再開後の再選抜を試す場合は、
 [実LLMの手動テスト](tests/live/README.md)を参照してください。
 実行にはモデルの利用枠を使います。通常のテストと GitHub Actions は実LLMを呼びません。
 
