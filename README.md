@@ -150,6 +150,37 @@ agokit job update 1 completed --session 2 --note "応答と共有スキルを確
 agokit session close 2
 ```
 
+### Windows の秘書から WSL の Kiro Agent Server に依頼する
+
+上記の `DemoOrg` で、同じ確認担当に Kiro 用の配置を追加します。
+Windows 側で agokit を実行し、WSL 側では認証済みの [Kiro CLI の ACP](https://kiro.dev/docs/cli/acp/)
+を通じて Kiro Agent Server（V3）を起動します。Kiro Crew のインストールは不要です。
+PowerShell で配布名を確認し、`$distro` を実際の登録名に置き換えてください。
+
+```powershell
+wsl.exe --list --verbose
+$distro = 'Ubuntu'
+$kiro = (wsl.exe --distribution $distro --exec bash -lc 'command -v kiro-cli').Trim()
+agokit runtime add kiro --command wsl.exe --distribution $distro --exec $kiro acp --agent-engine v3 --auth-method cli
+agokit deployment add checker-kiro --agent checker --runtime kiro
+agokit deployment check checker-kiro --probe
+```
+
+この形式では `--exec` の直後に Linux の実行ファイルの絶対パスを指定します。
+`--probe` はそのファイルの存在と実行権限を確認します。認証やモデルの応答は次の実通信で確認します。
+依頼には担当者の指示と共有スキルが含まれ、利用料が発生する場合があります。
+
+```powershell
+$first = agokit --json ask checker-kiro '番号は371です。番号だけ返してください。' --project demo | ConvertFrom-Json
+$first.response
+agokit session resume $first.session '前回の番号に8を加え、結果だけ返してください。'
+```
+
+再開後の期待値は 379 です。Kiro CLI 2.34.0 の V3 では `session/load` で復元できました。
+利用量の通知がない場合、トークン数や費用は未報告として扱います。
+チームで使う場合は、役割に `reviewer=checker-kiro` のように配置を割り当てます。
+既存セッションは元の配置に紐づくため、接続先を変更するときは新しい依頼から始めます。
+
 ## セッションの再開と利用量
 
 ```console

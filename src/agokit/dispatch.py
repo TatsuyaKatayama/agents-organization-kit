@@ -15,7 +15,7 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from . import usage
+from . import usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -83,9 +83,12 @@ class ActivityClient:
 
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):
+    argv, agent_cwd = deployment.command, str(cwd)
+    if wsl.distribution(argv):
+        argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
     async with spawn_agent_process(
         client,
-        *deployment.command,
+        *argv,
         cwd=cwd,
         use_unstable_protocol=True,  # SDK 1.1 gates auth/status_update behind this flag.
         transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4 * 1024 * 1024},
@@ -95,7 +98,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             raise ValueError("ACP のバージョンが一致しません。")
         if client.restore_id:
             caps = info.agent_capabilities
-            args = {"cwd": str(cwd), "session_id": client.restore_id, "mcp_servers": []}
+            args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
                 client.mode = "resume"
@@ -110,7 +113,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             client.external_id = client.restore_id
             prompt = task
         else:
-            session = await conn.new_session(cwd=str(cwd), mcp_servers=[])
+            session = await conn.new_session(cwd=agent_cwd, mcp_servers=[])
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
         with connect(client.org) as ledger:
@@ -174,6 +177,9 @@ async def ask(
             async with asyncio.timeout(timeout):
                 reason = await turn(client, target, workspace, task)
         state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
+    except wsl.WslError:
+        state, reason = "failed", "wsl_workspace"
+        raise
     except RestoreUnsupported:
         state, reason = "failed", "unsupported"
         raise
