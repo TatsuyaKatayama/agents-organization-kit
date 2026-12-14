@@ -6,7 +6,7 @@
 秘書からローカルの担当者に ACP（Agent Client Protocol）で依頼し、案件ごとにセッションとジョブを記録できます。
 秘書の外部アプリの会話は自動取得しません。Python でチームの業務手順を組み合わせられます。
 
-[v0.1.0 リリースノート](CHANGELOG.md) ・ [基本設計](docs/設計書.md) ・ [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0)
+[v0.1.0 リリースノート](CHANGELOG.md) ・ [基本設計](docs/設計書.md) ・ [要求と実装の対応表（RTM）](docs/RTM.md) ・ [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0)
 
 `develop` では、ジョブの試行・待機、成果物の受入、配置の管理、振り返りまでの Python API を追加しています。[開発版の実装範囲と試験](docs/共通ツール・スキル・ワークフロー設計.md#development-coverage)に、利用するクラスと既存 CLI との接続箇所をまとめています。
 
