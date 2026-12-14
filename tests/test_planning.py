@@ -7,6 +7,7 @@ from agokit.candidates import SkillManager
 from agokit.execution import Access, OnHold, TaskRef, VersionRef
 from agokit.goals import GoalManager
 from agokit.ledger import connect
+from agokit.mediation import Denied
 from agokit.organization import Organization
 from agokit.planning import OrganizationManager
 from agokit.quality import suite
@@ -127,7 +128,7 @@ class PlanningTest(OrganizationCase):
             run = self.run_cli("quality", "run", "demo")
         with connect(self.org) as db:
             args = ("review", {"demo": run["id"]})
-            with self.assertRaises(OnHold):
+            with self.assertRaises(Denied):
                 SkillManager(db, lambda *args: Access.DENY, source=source).stage(
                     *args, actor="checker"
                 )

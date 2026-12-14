@@ -3,13 +3,22 @@
 import json
 import unicodedata
 
-from .execution import Access, OnHold
+from .execution import Access, OnHold, PermissionResult
 from .jobs import JobManager
 from .ledger import FINAL, now
 
 
+class Denied(ValueError):
+    """Explicit prohibition. An approval cannot release it."""
+
+
 def require(check, actor, operation, scope):
-    if not check or check(actor, operation, scope) is not Access.ALLOW:
+    verdict = check(actor, operation, scope) if check else None
+    if isinstance(verdict, PermissionResult):
+        verdict = verdict.access
+    if verdict is Access.DENY:
+        raise Denied("この操作または情報の利用は禁止されています。")
+    if verdict is not Access.ALLOW:
         raise OnHold("操作または情報の利用許可を確認できません。")
 
 

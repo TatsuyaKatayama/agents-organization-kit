@@ -118,16 +118,56 @@ class OrganizationManager:
         org = Organization.load(self.ledger.org.root)
         agents = {agent: sorted(skill_texts(org, agent)) for agent in org.agents}
         tools = {}
+        requires = {}
         for file in sorted((org.root / "skills").glob("*/SKILL.md")):
             skill = validate_id(file.parent.name)
             meta, _ = read_markdown(file)
+            requires[skill] = meta.get("requires", [])
+            if not isinstance(requires[skill], list):
+                raise TypeError("スキルの依存はリストで指定してください。")
             declared = meta.get("tools", [])
             if not isinstance(declared, list):
                 raise TypeError("スキルの tools はリストで指定してください。")
             tools[skill] = sorted({validate_id(item) for item in declared})
+
+        def paths(skill, ancestors=()):
+            if skill in ancestors or skill not in requires:
+                raise ValueError("スキルの依存が循環または欠落しています。")
+            path = (*ancestors, skill)
+            yield list(path)
+            for dep in sorted(set(requires[skill])):
+                yield from paths(dep, path)
+
+        departments = dict(self.db.execute("SELECT name,parent FROM departments ORDER BY name"))
+        reporting = self.ledger.rows("SELECT * FROM reporting ORDER BY agent,supervisor")
+
+        def diagram(names, edges):
+            ids = {name: f"n{i}" for i, name in enumerate(sorted(names))}
+            lines = ["flowchart TD"]
+            for name, node in ids.items():
+                label = "".join(c if c.isalnum() else f"#{ord(c)};" for c in name)
+                lines.append(f'    {node}["{label}"]')
+            lines.extend(f"    {ids[a]} --> {ids[b]}" for a, b in edges)
+            return "\n".join(lines)
+
         return {
-            "departments": dict(self.db.execute("SELECT name,parent FROM departments")),
-            "reporting": self.ledger.rows("SELECT * FROM reporting ORDER BY agent,supervisor"),
+            "departments": departments,
+            "reporting": reporting,
+            "department_mermaid": diagram(
+                departments, [(p, c) for c, p in departments.items() if p]
+            ),
+            "reporting_mermaid": diagram(
+                set(agents) | {a for row in reporting for a in row.values()},
+                [(r["supervisor"], r["agent"]) for r in reporting],
+            ),
+            "direct_skills": org.agents,
+            "skill_paths": {
+                a: [path for skill in skills for path in paths(skill)]
+                for a, skills in org.agents.items()
+            },
+            "tool_paths": {
+                s: [[*path, t] for path in paths(s) for t in tools[path[-1]]] for s in tools
+            },
             "agent_skills": agents,
             "skill_tools": tools,
         }

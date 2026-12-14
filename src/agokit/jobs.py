@@ -4,7 +4,7 @@ import hashlib
 import json
 from dataclasses import asdict
 
-from .execution import OnHold, VersionRef
+from .execution import OnHold, TaskRef, VersionRef
 from .history import EventStore, VersionManager
 from .ledger import FINAL, now
 
@@ -189,7 +189,7 @@ class JobManager:
             raise OnHold("処理結果の照合が必要です。")
         self.db.execute("SAVEPOINT transition_job")
         try:
-            state = self._apply(row, old, action, **options)
+            state = self._apply(row, old, action, actor=actor, **options)
             result = self.record(
                 job,
                 None,
@@ -214,6 +214,7 @@ class JobManager:
         old,
         action,
         *,
+        actor,
         reason=None,
         target=None,
         required=True,
@@ -250,14 +251,7 @@ class JobManager:
             )
             return "approval" if outcome == "succeeded" else outcome
         if action == "cancel":
-            if self.ledger.has_open_children(job):
-                raise OnHold("先に子ジョブの停止を確認してください。")
-            if state == "running" and not stopped:
-                self.db.execute(
-                    "UPDATE attempts SET stop_requested=1 WHERE job=? AND attempt=?", (job, number)
-                )
-                return "unknown"
-            return "cancelled"
+            return self._cancel_tree(job, stopped, actor)
         if action == "suspend":
             if state == "suspended" or (state == "running" and not stopped):
                 raise ValueError("安全に停止した工程の境界で一時停止してください。")
@@ -332,6 +326,40 @@ class JobManager:
             return state
         raise ValueError("不明なジョブ操作です。")
 
+    def _cancel_tree(self, root, stopped, actor):
+        # A confirmation about the parent never covers its children.
+        tree = self.ledger.rows(
+            """WITH RECURSIVE tree(id,n,depth) AS (
+          SELECT id,current_attempt,0 FROM jobs WHERE id=?
+          UNION ALL SELECT j.id,j.current_attempt,t.depth+1 FROM jobs j JOIN tree t
+          ON j.parent=t.id AND j.parent_attempt=t.n
+          WHERE j.state NOT IN ('completed','failed','cancelled'))
+          SELECT * FROM tree ORDER BY depth DESC""",
+            root,
+        )
+        for item in tree:
+            job, n = item["id"], item["n"]
+            prior = self.attempt(job, n)["state"]
+            if (
+                self.ledger.has_open_children(job)
+                or self._unconfirmed(job)
+                or prior == "unknown"
+                or (prior == "running" and not (job == root and stopped))
+            ):
+                self.db.execute(
+                    "UPDATE attempts SET stop_requested=1 WHERE job=? AND attempt=?", (job, n)
+                )
+                state = "unknown"
+            else:
+                self.db.execute(
+                    "UPDATE reservations SET state='cancelled' WHERE job=? AND attempt=? AND state='waiting'",
+                    (job, n),
+                )
+                state = "cancelled"
+            if job == root:
+                return state
+            self.record(job, None, "cancel", state, actor=actor)
+
     def _checkpoint(self, old, position, remaining, counters):
         if remaining is not None and (
             type(remaining) is not int
@@ -387,6 +415,19 @@ class JobManager:
                 now(),
             ),
         )
+        from .planning import OrganizationManager
+
+        manager = OrganizationManager(self.ledger, None)
+        for link in self.ledger.rows(
+            """SELECT analysis,version,task FROM task_links
+            WHERE relation='used' AND kind='job' AND object_id=? AND revision=?""",
+            str(job),
+            str(number),
+        ):
+            ref = TaskRef(link["analysis"], link["version"], link["task"])
+            if not manager.confirmation(ref):
+                raise OnHold("タスクの確認が取り消されています。")
+            manager.link(ref, "used", VersionRef("job", str(job), str(new)))
         self.versions.capture_snapshot(job, new, refs)
         self.versions.check(job, new)
         if old["state"] == "suspended":
