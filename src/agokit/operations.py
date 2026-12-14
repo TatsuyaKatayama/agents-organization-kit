@@ -34,6 +34,14 @@ class OperationService:
                 (config, now()),
             )
 
+    def _verify(self, row):
+        from .configuration import verify
+
+        org = self.ledger.org
+        if not org.home or row["organization"] != org.name or org.root.name != row["config"]:
+            raise OnHold("有効な組織構成を再取得してください。")
+        verify(org.root, row["config"])
+
     def require_open(self, expected=None):
         row = self.row()
         if not row:
@@ -42,6 +50,7 @@ class OperationService:
             raise OnHold(
                 "受付が停止中または受付世代が変わっています。agokit status で確認してください。"
             )
+        self._verify(row)
         return row["generation"]
 
     def status(self):
@@ -58,7 +67,38 @@ class OperationService:
             "external": self.ledger.rows("""SELECT request,job,attempt,state,transfer FROM external_work
                 WHERE state NOT IN ('finished','stopped') OR transfer='waiting'"""),
         }
+        if self.ledger.version >= 9:
+            pending["tests"] = self.ledger.rows(
+                "SELECT id,deployment,state FROM setup_tests WHERE state IN ('reserved','sending','unknown')"
+            )
+        availability = {}
+        if self.ledger.version >= 9:
+            selected = self.db.execute(
+                "SELECT report FROM setup_plans WHERE config=? AND approved IS NOT NULL ORDER BY approved DESC LIMIT 1",
+                (row["config"],),
+            ).fetchone()
+            if selected:
+                report = json.loads(selected[0])
+                active = {
+                    target[0] for target in self.db.execute("SELECT name FROM managed_targets")
+                }
+                unavailable = sorted(report["deployments"].keys() - active)
+                held = report["held"]
+                for team, members in report["teams"].items():
+                    missing = sorted(set(members.values()) - active)
+                    if missing:
+                        held[team] = "未確認の配置 " + ", ".join(missing)
+                availability = {
+                    "activated": sorted(active),
+                    "unavailable": unavailable,
+                    "held": held,
+                    "ready_teams": sorted(report["teams"].keys() - held.keys()),
+                }
         actions = []
+        if availability.get("unavailable"):
+            actions.append("未確認の配置を setup で再検査")
+        if pending.get("tests"):
+            actions.append("候補の配置試験を確認")
         for job in pending["jobs"]:
             job["reasons"] = self.ledger.reasons(job["id"], job["attempt"])
         if any(j["state"] == "unknown" for j in pending["jobs"]) or any(
@@ -77,6 +117,7 @@ class OperationService:
             }[row["state"]]
         )
         return {
+            **availability,
             "organization_id": row["organization"],
             "generation": row["generation"],
             "state": row["state"],
@@ -103,9 +144,14 @@ class OperationService:
             "UPDATE operation_calls SET state='cancelled',updated=? WHERE generation=? AND state='reserved'",
             (now(), row["generation"]),
         )
-        if not self.db.execute(
-            "SELECT 1 FROM operation_calls WHERE state='sending' LIMIT 1"
-        ).fetchone():
+        if (
+            not self.db.execute(
+                "SELECT 1 FROM operation_calls WHERE state='sending' LIMIT 1"
+            ).fetchone()
+            and not self.db.execute("""SELECT 1 FROM jobs j WHERE j.state='running'
+            AND NOT EXISTS (SELECT 1 FROM external_work e WHERE e.job=j.id AND e.attempt=j.current_attempt
+            AND e.state IN ('running','stopping') AND e.recovery!='') LIMIT 1""").fetchone()
+        ):
             self._move(row, "closed")
 
     def start(self, command_id=None):
@@ -132,7 +178,11 @@ class OperationService:
             return json.loads(old["result"])
         if generation is not None and generation != row["generation"]:
             raise OnHold("受付世代が変わっています。")
+        from .intake import recover
+
+        recover(self.ledger)
         if action == "start":
+            self._verify(row)
             if row["state"] == "closing":
                 raise OnHold("終了処理中です。agokit stop を再実行してください。")
             if row["state"] == "closed":
@@ -150,6 +200,12 @@ class OperationService:
 
 
 def register(commands):
+    recovery = commands.add_parser("reconcile", help="中断した呼出しを根拠付きで照合")
+    recovery.add_argument("key")
+    recovery.add_argument("--outcome", choices=("succeeded", "failed"), required=True)
+    recovery.add_argument("--evidence", required=True)
+    recovery.add_argument("--test", action="store_true")
+    recovery.set_defaults(action="reconcile_call")
     for action, help_text in (
         ("start", "組織の業務受付を開始"),
         ("stop", "新規受付を閉じて持越しを確認"),
@@ -174,9 +230,17 @@ def control(org, action, command_id, *, generation=None, wait=0):
     while result["state"] == "closing" and time.monotonic() < deadline:
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         with connect(org) as ledger:
+            from .intake import recover
+
+            recover(ledger)
             service = OperationService(ledger)
             if service.row()["generation"] != result["generation"]:
                 raise OnHold("終了した世代の後に再起動されました。")
             service.finish_stop()
             result = {**service.status(), "command_id": result["command_id"]}
+            if result["state"] == "closed":
+                ledger.db.execute(
+                    "UPDATE operation_commands SET result=? WHERE id=?",
+                    (json.dumps(result), result["command_id"]),
+                )
     return result

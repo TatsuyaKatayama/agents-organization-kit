@@ -130,6 +130,13 @@ def report(org, run):
 
 
 async def evaluate(org, team, repeat=1):
+    from .intake import activity
+
+    with activity(org, "quality", [team, repeat]):
+        return await _evaluate(org, team, repeat)
+
+
+async def _evaluate(org, team, repeat):
     if repeat < 1:
         raise ValueError("繰り返し回数は1以上です。")
     variants, cases, digest, revision, proposer = suite(org, team, include_proposer=True)

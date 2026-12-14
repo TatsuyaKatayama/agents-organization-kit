@@ -322,7 +322,9 @@ class Ledger:
 
     def create_job(self, title, session, parent=None, *, refs=(), workflow=False, tasks=()):
         from .history import VersionManager
+        from .intake import gate
 
+        gate(self)
         if tasks:
             from .planning import OrganizationManager
 
@@ -393,6 +395,10 @@ class Ledger:
 
     def update_job(self, job, session, state, note=None, artifact=None, *, decision=False):
         row = self._check_job(job, self._active(session)["project"])
+        if state == "running":
+            from .intake import gate
+
+            gate(self)
         if row["state"] in ("waiting", "suspended", "unknown") and not decision:
             raise ValueError("待機条件の解消・再開・照合が必要です。")
         if row["state"] == "approval" and state not in FINAL and state != "approval":

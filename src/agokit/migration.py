@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 9
+VERSION = 10
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,13 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    10: """
+ALTER TABLE operation_calls ADD COLUMN digest TEXT;
+CREATE UNIQUE INDEX operation_request ON operation_calls(digest) WHERE state IN ('reserved','sending','unknown');
+ALTER TABLE setup_tests ADD COLUMN owner TEXT;
+ALTER TABLE setup_tests ADD COLUMN lock_id TEXT;
+CREATE TABLE recoveries (id TEXT PRIMARY KEY,kind TEXT,actor TEXT,outcome TEXT,evidence TEXT,at TEXT);
+""",
     9: """
 CREATE TABLE managed_targets (name TEXT PRIMARY KEY,config TEXT,revision TEXT,test_id TEXT);
 CREATE TABLE setup_plans (id TEXT PRIMARY KEY,config TEXT NOT NULL,base_revision INTEGER NOT NULL,report TEXT NOT NULL,created TEXT NOT NULL,approved TEXT,actor TEXT);

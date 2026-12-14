@@ -126,6 +126,9 @@ class DeploymentManager:
 class RuntimeManager(DeploymentManager):
     def reserve(self, request, job, attempt, name, generation, reservation, features, recovery):
         """Commit before any send. An interrupted send must be reconciled, never replayed."""
+        from .intake import gate
+
+        gate(self.ledger)
         resources = ResourceManager(self.ledger)
         slot = resources._get(reservation)
         row = self.ledger._job(job)

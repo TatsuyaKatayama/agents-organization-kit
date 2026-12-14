@@ -212,6 +212,22 @@ async def invoke(executor, registry, ctx, args, *, org, token, internal, availab
         or (tool.binding.internal and not internal)
     ):
         return ToolResult("denied", error="unavailable")
+    if org and org.home and not (internal and name in CONTROL):
+        from .intake import activity
+
+        try:
+            with activity(
+                org, "registry", [ctx.job_id, ctx.attempt_id, name, token], job=ctx.job_id
+            ):
+                return await _invoke(
+                    executor, tool, name, ctx, args, org, token, internal, available
+                )
+        except OnHold:
+            return ToolResult("hold", error="intake")
+    return await _invoke(executor, tool, name, ctx, args, org, token, internal, available)
+
+
+async def _invoke(executor, tool, name, ctx, args, org, token, internal, available):
     try:
         values = tool.validate_input(args)
     except (TypeError, ValueError):
@@ -243,6 +259,9 @@ async def invoke(executor, registry, ctx, args, *, org, token, internal, availab
                 if job["current_attempt"] != ctx.attempt_id or job["project"] != ctx.project_id:
                     return ToolResult("denied", error="stale")
                 if not (internal and name in CONTROL):
+                    from .intake import gate
+
+                    gate(db)
                     VersionManager(db).check(ctx.job_id, ctx.attempt_id)
                     if (
                         job["state"] != "running"

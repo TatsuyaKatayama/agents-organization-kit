@@ -225,6 +225,15 @@ decide = coordination.vote
 
 
 async def _execute(ctx, name, task, subtask=None):
+    from .intake import activity
+
+    with activity(
+        ctx.org, "workflow", [ctx.project, ctx.role, ctx.team.name, ctx.job, name, task, subtask]
+    ):
+        return await _run_step(ctx, name, task, subtask)
+
+
+async def _run_step(ctx, name, task, subtask):
     path = workflow_path(ctx.org, name)
     with connect(ctx.org) as db:
         agent = db._active(ctx.session)["agent"]
@@ -236,7 +245,15 @@ async def _execute(ctx, name, task, subtask=None):
             name,
             subtask,
         )
+        from .intake import bind
+
+        if ctx.org.home and ctx.role != "secretary":
+            from .runtime import DeploymentManager
+
+            DeploymentManager(db).current(Deployment.load(ctx.org, ctx.team.members[ctx.role]))
+
         job = db.create_job(name, ctx.session, ctx.job, workflow=True)["id"]
+        bind(db, job)
         db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
         executor, execution = _workflow_context(
             ctx, name, path, job, db._active(ctx.session)["agent"]
@@ -297,6 +314,9 @@ async def run_workflow(org, name, project, team, task, role="secretary"):
     if role not in group.proposers:
         raise ValueError(f"{role} に起案権がありません。")
     with connect(org) as db:
+        from .intake import gate
+
+        gate(db)
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
         return await _execute(Context(org, group, project, role, sid, None, ()), name, task)

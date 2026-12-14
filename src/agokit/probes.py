@@ -79,7 +79,8 @@ async def probe(target, mode, mark_prompt):
             spawn_agent_process(
                 client,
                 *argv,
-                cwd=cwd,
+                # WSL uses --cd. Its Windows launcher may retain its own cwd after exit.
+                cwd=cwd.parent if wsl.distribution(target.command) else cwd,
                 use_unstable_protocol=True,
                 transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4194304},
             ) as (conn, _),

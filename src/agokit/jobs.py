@@ -160,6 +160,10 @@ class JobManager:
             self.record(
                 parent["id"], None, "child_failed", parent["state"], actor=actor, cause=event_id
             )
+        if self.ledger.org.home and state != "running":
+            from .operations import OperationService
+
+            OperationService(self.ledger).finish_stop()
         return self.ledger._job(job)
 
     def transition(self, job, *, attempt, revision, command_id, action, actor, **options):
@@ -224,6 +228,10 @@ class JobManager:
         evidence=None,
     ):
         job, number, state = row["id"], old["attempt"], old["state"]
+        if action in ("retry", "resume"):
+            from .intake import gate
+
+            gate(self.ledger)
         if action == "retry":
             return self._retry(row, old, refs, agent)
         if state in FINAL:
