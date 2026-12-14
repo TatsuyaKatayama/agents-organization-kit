@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 4
+VERSION = 5
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,19 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    5: """
+CREATE TABLE task_analysis (analysis TEXT,version TEXT,task TEXT,body TEXT,basis TEXT,digest TEXT,inherits TEXT,PRIMARY KEY(analysis,version,task));
+CREATE TABLE task_reviews (id INTEGER PRIMARY KEY,analysis TEXT,version TEXT,task TEXT,reviewer TEXT,evidence TEXT,confirmed INTEGER,at TEXT,FOREIGN KEY(analysis,version,task) REFERENCES task_analysis);
+CREATE TABLE task_links (analysis TEXT,version TEXT,task TEXT,relation TEXT,kind TEXT,object_id TEXT,revision TEXT,PRIMARY KEY(analysis,version,task,relation,kind,object_id,revision),FOREIGN KEY(analysis,version,task) REFERENCES task_analysis);
+CREATE INDEX dependencies ON task_links(kind,object_id,revision);
+CREATE TABLE departments (name TEXT PRIMARY KEY,parent TEXT REFERENCES departments);
+CREATE TABLE reporting (agent TEXT,supervisor TEXT,PRIMARY KEY(agent,supervisor));
+CREATE TABLE assignments (project TEXT REFERENCES projects,analysis TEXT,version TEXT,task TEXT,role TEXT,agent TEXT,start TEXT,end TEXT,PRIMARY KEY(project,analysis,version,task,role,start),FOREIGN KEY(analysis,version,task) REFERENCES task_analysis);
+CREATE TABLE candidates (id INTEGER PRIMARY KEY,kind TEXT,name TEXT,revision TEXT,content TEXT,tests TEXT,UNIQUE(kind,name,revision));
+CREATE TABLE candidate_reviews (candidate INTEGER REFERENCES candidates,actor TEXT,evidence TEXT,at TEXT,PRIMARY KEY(candidate));
+CREATE TABLE goals (id INTEGER PRIMARY KEY,project TEXT REFERENCES projects,parent INTEGER REFERENCES goals,owner TEXT,evaluator TEXT,period TEXT,criteria TEXT);
+CREATE TABLE goal_results (id INTEGER PRIMARY KEY,goal INTEGER REFERENCES goals,stage TEXT,actor TEXT,options TEXT,evidence TEXT,ranking TEXT,at TEXT);
+""",
     4: """
 CREATE TABLE task_edges (project TEXT REFERENCES projects,parent TEXT,child TEXT,PRIMARY KEY(project,child));
 CREATE TABLE workflow_scopes (job INTEGER PRIMARY KEY REFERENCES jobs,scope TEXT,agent TEXT,name TEXT);

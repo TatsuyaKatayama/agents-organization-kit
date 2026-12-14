@@ -49,9 +49,9 @@ async def check_skill(org, skill, repeat=1):
     }
 
 
-def suite(org, team):
+def suite(org, team, *, include_proposer=False):
     files = assets(org, team)
-    spec = definition(org, "tests", team, {"variants", "cases"})
+    spec = definition(org, "tests", team, {"variants", "cases"}, {"proposer"})
     variants, cases = spec["variants"], spec["cases"]
     if not isinstance(variants, dict) or not variants or not isinstance(cases, dict) or not cases:
         raise ValueError("variants と cases に項目を登録してください。")
@@ -70,10 +70,12 @@ def suite(org, team):
             or not all(isinstance(v, str) and v.strip() for v in case.values())
         ):
             raise ValueError(f"{name}: input と expected を文字列で指定してください。")
-    if "secretary" not in Team.load(org, team).proposers:
-        raise ValueError("テストには秘書の起案権が必要です。")
+    proposer = spec.get("proposer", "secretary")
+    if proposer not in Team.load(org, team).proposers:
+        raise ValueError("指定したテスト担当に起案権がありません。")
     digest = hashlib.sha256(json.dumps(cases, sort_keys=True).encode()).hexdigest()
-    return variants, cases, digest, manifest(team, files)["revision"]
+    result = (variants, cases, digest, manifest(team, files)["revision"])
+    return (*result, proposer) if include_proposer else result
 
 
 def report(org, run):
@@ -130,7 +132,7 @@ def report(org, run):
 async def evaluate(org, team, repeat=1):
     if repeat < 1:
         raise ValueError("繰り返し回数は1以上です。")
-    variants, cases, digest, revision = suite(org, team)
+    variants, cases, digest, revision, proposer = suite(org, team, include_proposer=True)
     group = Team.load(org, team)
     with connect(org) as db:
         run = db.db.execute(
@@ -146,7 +148,9 @@ async def evaluate(org, team, repeat=1):
                 start = time.perf_counter()
                 error = None
                 try:
-                    result = await run_workflow(org, workflow, project, team, case["input"])
+                    result = await run_workflow(
+                        org, workflow, project, team, case["input"], role=proposer
+                    )
                     passed = result["response"] == case["expected"]
                     decision = decide(
                         org,
