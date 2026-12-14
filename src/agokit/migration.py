@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 7
+VERSION = 8
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,12 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    8: """
+CREATE TABLE operation_state (id INTEGER PRIMARY KEY CHECK(id=1),organization TEXT NOT NULL,generation INTEGER NOT NULL,revision INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('closed','open','closing')),config TEXT NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL);
+CREATE TABLE operation_commands (id TEXT PRIMARY KEY,request TEXT NOT NULL,result TEXT NOT NULL,at TEXT NOT NULL);
+CREATE TABLE operation_calls (id TEXT PRIMARY KEY,generation INTEGER,kind TEXT,state TEXT,owner TEXT,pid INTEGER,started TEXT,job INTEGER REFERENCES jobs,attempt INTEGER,evidence TEXT,updated TEXT);
+CREATE INDEX outstanding_calls ON operation_calls(state,generation);
+""",
     7: """
 CREATE TABLE review_schedule (id INTEGER PRIMARY KEY,project TEXT NOT NULL REFERENCES projects,scope TEXT NOT NULL,subjects TEXT NOT NULL,owner TEXT NOT NULL,trigger TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,due TEXT NOT NULL,UNIQUE(project,scope,subjects,trigger,start,end));
 CREATE TABLE findings (id INTEGER PRIMARY KEY,schedule INTEGER REFERENCES review_schedule,kind TEXT,actor TEXT,content TEXT,request TEXT REFERENCES messages,refs TEXT,evidence TEXT,at TEXT);

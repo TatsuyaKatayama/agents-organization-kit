@@ -20,7 +20,9 @@ def parser():
     cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
     cli.add_argument("--json", action="store_true", help="JSON で出力")
     commands = cli.add_subparsers(required=True)
-    from . import authoring, environments
+    from . import authoring, environments, operations
+
+    operations.register(commands)
 
     environments.register(commands)
 
@@ -222,12 +224,18 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action in ("start", "stop"):
+        from .operations import control
+
+        return control(org, action, **args)
     if action in ("status", "snapshot", "jobs", "show_job", "sessions", "projects"):
         from .history import StatusManager, VersionManager
 
         with read_only(org) as db:
             if action == "status" and not args["snapshot"] and args["since"] is None:
-                return db.status()
+                from .operations import OperationService
+
+                return {**db.status(), **OperationService(db).status()}
             if action not in ("snapshot", "status"):
                 return getattr(db, action)(**args)
             if not db.version:
@@ -348,6 +356,8 @@ def main(argv=None):
         print(error, file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False) if as_json else display(result))
+    if isinstance(result, dict) and result.get("state") == "closing" and "command_id" in result:
+        return 2
     if is_test and isinstance(result, dict) and result.get("ok") is False:
         return 1
     if isinstance(result, dict) and "stop_reason" in result and result["stop_reason"] != "end_turn":
