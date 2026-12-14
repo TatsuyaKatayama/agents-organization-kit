@@ -1,0 +1,126 @@
+# agokit 要求トレーサビリティマトリクス（RTM）
+
+2026-12-14 初版。比較元は GitHub の [develop 取得時点の a0d8b4f](https://github.com/TatsuyaKatayama/agents-organization-kit/tree/a0d8b4f03c880e8ed09bb014d250881b713512c3)。ローカルの実装と同一であることを確認した。以下の全行にこの比較日・版を適用する。リリース版の機能保証ではない。
+
+**組織設計案の比較とコアの消費予算は未実装。** ACPの実績集計、同時使用枠、配置別の能力試験には利用できる部品がある。KAS・Codex ACPのモデル選択、文字数上限、SSH経由の実機検証をそれぞれ追跡する。
+
+## 追跡表
+
+| 分冊・対象 | 行数 | 実装 | 部分 | 未実装 | 未検証 | 対象外 |
+|---|---:|---:|---:|---:|---:|---:|
+| [T 基本操作](rtm/基本操作.md) | 134 | 30 | 73 | 31 | 0 | 0 |
+| [S 共通スキル](rtm/スキルと手順.md#共通スキル) | 37 | 0 | 1 | 36 | 0 | 0 |
+| [W 標準ワークフロー](rtm/スキルと手順.md#標準ワークフロー) | 11 | 0 | 6 | 5 | 0 | 0 |
+| [P 下位手順・運用手順](rtm/スキルと手順.md#下位手順運用手順) | 14 | 1 | 11 | 2 | 0 | 0 |
+| [横断要件・受入条件・将来範囲](rtm/横断要件.md) | 126 | 33 | 58 | 30 | 2 | 3 |
+| **合計** | **322** | **64** | **149** | **104** | **2** | **3** |
+
+行数には同じ機能の部品、利用手順、受入条件を含む。合計から製品の完成率は算出しない。各行のIDでリポジトリ内を検索すると依存先と利用元を往復できる。
+
+## 重点的に確認する差分
+
+| 要求と追跡先 | 現在確認できること | 完了を判断するための条件 |
+|---|---|---|
+| [組織設計](rtm/横断要件.md#mint) ORG-03、MINT-01〜09、T007〜T011、S004、W001 | 分析タスク、部門、指揮、割当てを個別管理。目標の数値比較やカード選抜の9構成は別の機能 | 同じ分析版から2案を保存。9項目の選択・理由・保留を比較し、欠落を検出。未割当・兼任違反・決裁者不在を区別。採用版から振り返りまで逆引き |
+| [消費資源](rtm/横断要件.md#bud) BUD-01〜11、T105・T106、S016 | 容量を確保・返却し、報告されたトークンと費用を集計。送信前に消費を制限する経路がない | 組織の予算をコアで強制。並列・子依頼・再開・通信断でも超過や二重精算を防ぐ。具体方式は案 |
+| [ACP文字数](rtm/横断要件.md#acp) ACP-05〜07 | 通信の読込設定とタイムアウトあり。累積文字数とトークンの上限は別途必要 | 対象範囲と計数単位を決定し、送受信、分割、履歴引継ぎの境界値を試験 |
+| [モデル](rtm/横断要件.md#mod) MOD-01〜06 | 配置定義にモデル欄なし。能力試験に渡した申告値で適用範囲を絞れる | KASとCodex ACPの対応可否を個別に確認。希望値・実効値・不明を区別し、変更時に影響する能力と予算を再評価 |
+| [遠隔配置](rtm/横断要件.md#rmt) RMT-01〜13 | WSL直接の接続等は過去記録あり。SSHは設定検査のモック。転送結果は版の一致を記録 | WSLをSSH先にする試験と実LAN試験の両方に独立した証跡を残す。実ファイルの受領・復旧も検証 |
+
+**今回の設計漏れを検出する例**　[第2章の設計案](共通ツール・スキル・ワークフロー設計.md#L117)と[第5章の比較工程](共通ツール・スキル・ワークフロー設計.md#L318)は[初期仕様](https://github.com/TatsuyaKatayama/agents-organization-kit/commit/7e1c8146956854cf546240f91733b19901f393e8)からの追跡対象。[詳細設計8.21](共通ツール・スキル・ワークフロー設計.md#L902)と[組織・目標の実装](https://github.com/TatsuyaKatayama/agents-organization-kit/commit/2c1c845977f70336ffbe69ecca3b9a9a52e478bb)で一部の部品を確認しても、複数案の比較に対応する実装・試験はない。W001は未実装のまま残す。
+
+<a id="session"></a>
+
+## 出典と対象範囲
+
+- 「基」は[基本設計](設計書.md)の行番号。「共」は[共通ツール・スキル・ワークフロー設計](共通ツール・スキル・ワークフロー設計.md)の行番号。第3〜5章は将来分を含む候補。その他の章は要求・制約・受入例を機能単位にまとめた。調査資料、説明例の固有名詞、撤回済みの操作は追加の製品要件に数えない。
+- 「会」は本セッションで得た要求・論点。発言の趣旨を以下に固定した。検討事項には採否を含めて未決定のものがある。個々のハーネスが対応する機能は実機確認まで前提としない。
+
+| 出典 | セッションから抽出した内容 | 位置付け |
+|---|---|---|
+| 会1 | Mintzbergの9パラメータによる設計・比較が実装から落ちた経緯を追えるようにする | 既存仕様の再確認 |
+| 会2 | LLMのトークン消費は組織設計のリソース管理に含め、コア層で制御する | 明示要求。単価・配分・予約方式は案 |
+| 会3 | ACPの文字量やトークン消費の膨張を防ぐ制限があるか | 検討。上限値は未指定 |
+| 会4 | KAS・Codex ACPでバックエンドモデルを選べるか | 配置のモデル指定は既存設計。製品別の方式は検討 |
+| 会5 | WSLをSSH経由のリモートとみなして試験できるか | 検証案。今回の実行対象外 |
+| 会6 | インストール、組織設計、エージェント配置、本体起動、終了 | 第11章の業務実行を含む6段階に対応 |
+
+開発手順の指示は製品機能と分ける。詳細設計を先に作成し、新しいKASセッションでレビューし、必要な仕様反映とRTM更新を同じ作業ブランチで扱う。引継ぎ用の私的メモは追跡対象にしない。
+
+## 判定と証跡の読み方
+
+- **実装**は行に記載した処理を実装本体で確認。**部分**は一部の経路・部品のみ、または要求全体の条件が未確認。**未実装**は対象の機能や標準定義を確認できない状態。**未検証**は実環境での確認自体が必要な行。**対象外**は現行の前提外。実装判定と受入完了を分ける。
+- 区分の「開発」は開発版で照合する範囲、「次期」は仕様書の目標、「要求」はセッションで明示された事項。「検討」「案」「将来」は採用や時期を確約しない。P0は仕様書第10章の優先度を維持する。
+- 関連試験のリンクは試験関数の先頭を指す。部分判定では実装部分だけの試験を含む。「—」は対応する根拠を特定できていない。モックや関数単位の試験から実機結果、標準手順の配布、操作全体の利用可否を推定しない。
+- 基本操作は同等のPython処理またはCLIで照合した。役割別に登録して呼び出す経路は[CORE-10](rtm/横断要件.md#core)が部分。共通スキルの配布、標準手順の実行はS・W・P行で別に判断する。
+
+## 検証記録と更新方法
+
+2026-12-14、Windows／Python 3.11.9、基準版で `python -m unittest discover -s tests` を実行し **159件合格**。実LAN・WSLへのSSH・業務用実モデル試験は今回実施していない。過去の[実LLM試験](../tests/live/results.md)と[WSL直接接続の記録](共通ツール・スキル・ワークフロー設計.md#L1349)は記載された範囲に限る。
+
+KASの初回レビューは表の設計案のみ。再レビューでは、取得した `origin/develop` の共通仕様、planning・resources・runtime・usage・dispatch・hosts・deployment の関数本体等と関連試験の抜粋をACPで渡した。モデル申告値・実ファイル転送・同時使用枠の判定範囲を明確化した。KASによる全リポジトリの独立監査は行っていない。
+
+1. **詳細設計前**に該当する原仕様、会話、対象ID、依存ID、正常・異常の受入条件を特定。将来分も採番し、未決定事項は案とする。
+2. **レビュー時**に原仕様からRTMへの欠落と、RTMから実装・試験への不足を両方向で確認する。要約だけで独立検証済みとしない。
+3. **実装時**に各行の根拠・残課題と集計を更新する。IDを再利用せず、分割・廃止は旧IDと移行先・理由を変更履歴に残す。仕様やコードの移動時はリンク先の内容も再照合する。
+4. **受入完了時**に実装・入口から結果までの経路・対象試験の結果・仕様との差分解消を確認する。対象ID、日付、コミット、環境、試験コマンドまたは実機記録をここに追記する。未確認項目が残る親要件は閉じない。
+5. **マージ前**に下の検査とリンク確認を行う。数が同じでも項目の入れ替わりを許さない。文章の意味、試験の十分性、表外の新要件は人手でも確認する。
+
+<details>
+<summary>仕様書からの再抽出と照合手順（Python 3.11以上）</summary>
+
+リポジトリ直下で次のPythonコードを実行する。初版の検査結果はT・S・W・P・MINT・P0の全区分で欠落0、余剰0、ID重複0、依存IDの参照切れ0。表形式が変わった場合は抽出規則も更新する。
+
+```python
+from pathlib import Path
+from collections import Counter
+import re
+
+root = Path("docs")
+spec = (root / "共通ツール・スキル・ワークフロー設計.md").read_text(encoding="utf-8")
+rows = {}
+for f in (root / "rtm").glob("*.md"):
+    for line in f.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| ") or line.startswith("| ID "):
+            continue
+        key, *cells = (x.strip() for x in line.strip("|").split("|"))
+        assert key not in rows, key
+        rows[key] = cells
+
+def between(start, end):
+    return spec.split(start, 1)[1].split(end, 1)[0].splitlines()
+
+def compare(group, expected, actual):
+    a, b = Counter(expected), Counter(actual)
+    print(group, sum(a.values()), "欠落", dict(a-b), "余剰", dict(b-a))
+    assert a and a == b and max(a.values()) == 1
+
+tools = []
+for line in between("### 3.1 ", "### 3.5 "):
+    if line.startswith("| 管理対象 |"):
+        section = line
+    if line.startswith("| "):
+        tools.extend(re.findall(r"`(\w+)`", "|".join(line.split("|")[2:4 if "定義管理の操作" in section else 3])))
+    if line.startswith("共通操作"):
+        tools.extend(re.findall(r"`(\w+)`", line.split("。配布済み")[0])[1:])
+names = lambda g: [v[0].split("`")[1] for k,v in rows.items() if re.fullmatch(g+r"\d+", k)]
+compare("T", tools, names("T"))
+for group, start, end in [("S","## 4. ","## 5. "), ("W","### 5.1 ","### 5.2 ")]:
+    compare(group, [s.split("`")[1] for s in between(start,end) if s.startswith("| `")], names(group))
+compare("P", [s.split("|")[1].strip() for s in between("### 5.3 ","## 6. ")
+              if s.startswith("| ") and not s.startswith("| 手順 |")],
+        [v[0] for k,v in rows.items() if re.fullmatch(r"P\d+",k)])
+mint = next(s for s in spec.splitlines() if s.startswith("2. **Mintzberg"))
+compare("MINT", mint.split("**　")[1].split("を設計時")[0].split("、"),
+        [v[0] for k,v in rows.items() if k.startswith("MINT-")])
+pattern = r"[①②]-1 P0-\d+"
+compare("P0", re.findall(pattern, "\n".join(s for s in spec.splitlines() if s.startswith("### 10."))),
+        [re.match(pattern,v[0])[0] for k,v in rows.items() if k.startswith("P0-")])
+for k, v in rows.items():
+    if re.fullmatch(r"[SWP]\d+", k):
+        for dep in v[4 if k.startswith("S") else 3].split():
+            assert dep in rows, (k, dep)
+print(len(rows), Counter(v[2] if re.fullmatch(r"[TSWP]\d+",k) else v[3] for k,v in rows.items()))
+```
+
+</details>
