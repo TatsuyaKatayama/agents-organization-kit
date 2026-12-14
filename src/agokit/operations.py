@@ -67,6 +67,13 @@ class OperationService:
             "external": self.ledger.rows("""SELECT request,job,attempt,state,transfer FROM external_work
                 WHERE state NOT IN ('finished','stopped') OR transfer='waiting'"""),
         }
+        if self.ledger.version >= 12:
+            pending["external"] = (
+                self.ledger.rows("""SELECT e.request,e.job,e.attempt,e.state,e.transfer,
+            e.deployment,e.generation,e.reservation,e.recovery,
+            (SELECT owner FROM handoffs WHERE request=e.request ORDER BY id DESC LIMIT 1) owner
+            FROM external_work e WHERE e.state NOT IN ('finished','stopped') OR e.transfer='waiting'""")
+            )
         if self.ledger.version >= 9:
             pending["tests"] = self.ledger.rows(
                 "SELECT id,deployment,state FROM setup_tests WHERE state IN ('reserved','sending','unknown')"
@@ -107,6 +114,11 @@ class OperationService:
             actions.append("要照合の処理を確認")
         if any(j["reasons"] for j in pending["jobs"]):
             actions.append("承認・回答・待機条件を確認")
+        if any(
+            not item.get("owner") and item["state"] not in ("finished", "stopped")
+            for item in pending["external"]
+        ):
+            actions.append("外部処理の引継ぎ責任者を指定")
         if pending["held"]:
             actions.append("計算枠と停止状況を確認")
         actions.append(
@@ -148,6 +160,10 @@ class OperationService:
             not self.db.execute(
                 "SELECT 1 FROM operation_calls WHERE state='sending' LIMIT 1"
             ).fetchone()
+            and not self.db.execute("""SELECT 1 FROM external_work e
+              WHERE e.state NOT IN ('finished','stopped') AND
+              (coalesce(trim(e.recovery),'')='' OR NOT EXISTS (SELECT 1 FROM handoffs h WHERE h.request=e.request)
+               OR NOT EXISTS (SELECT 1 FROM reservations r WHERE r.id=e.reservation AND r.state='held')) LIMIT 1""").fetchone()
             and not self.db.execute("""SELECT 1 FROM jobs j WHERE j.state='running'
             AND NOT EXISTS (SELECT 1 FROM external_work e WHERE e.job=j.id AND e.attempt=j.current_attempt
             AND e.state IN ('running','stopping') AND e.recovery!='') LIMIT 1""").fetchone()

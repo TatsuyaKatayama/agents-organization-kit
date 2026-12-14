@@ -40,6 +40,13 @@ class JobManager:
             JOIN jobs j ON j.id=w.job AND j.current_attempt=w.attempt
             WHERE w.required AND w.resolved_at IS NULL AND w.target LIKE 'job:%'""")
         )
+        alternatives = {}
+        for row in self.db.execute("""SELECT w.job,w.id,o.resolver FROM waits w
+               JOIN jobs j ON w.job=j.id AND j.current_attempt=w.attempt
+               JOIN wait_owners o ON o.wait_id=w.id
+               JOIN jobs r ON r.id=o.resolver AND r.current_attempt=o.attempt
+               WHERE w.required AND w.resolved_at IS NULL"""):
+            alternatives.setdefault((row[0], row[1]), set()).add(row[2])
         limits = dict(self.db.execute("SELECT name,capacity FROM capacities"))
         held = []
         waiting = []
@@ -50,8 +57,12 @@ class JobManager:
         # Start with every possible waiter. Eliminate jobs with a path to completion,
         # releasing only their capacity in this simulation.
         blocked = {job} | {a for a, _ in edges} | {owner for owner, _ in waiting}
+        blocked.update(owner for owner, _ in alternatives)
         while True:
             dependent = {job} | {a for a, b in edges if b in blocked}
+            dependent.update(
+                owner for (owner, _), options in alternatives.items() if options <= blocked
+            )
             remaining = limits.copy()
             for owner, needs in held:
                 if owner in blocked:
@@ -63,6 +74,56 @@ class JobManager:
             if blocked == dependent:
                 return blocked, remaining
             blocked = dependent
+
+    def _owners(self, job, number, reason, target, resolvers):
+        if (
+            reason not in ("approval", "response", "conflict")
+            or not resolvers
+            or target.startswith("job:")
+        ):
+            raise ValueError("承認・応答・裁定の識別子と解消担当ジョブを指定してください。")
+        wait = self.db.execute(
+            """SELECT id FROM waits WHERE job=? AND attempt=? AND reason=? AND target=?
+            AND resolved_at IS NULL""",
+            (job, number, reason, target),
+        ).fetchone()
+        if not wait:
+            raise ValueError("待機条件がありません。")
+        self.db.execute("DELETE FROM wait_owners WHERE wait_id=?", (wait[0],))
+        for other in set(resolvers):
+            row = self.ledger._job(other)
+            if row["state"] in FINAL or row["project"] != self.ledger._job(job)["project"]:
+                raise ValueError("同じ案件の未完了ジョブが必要です。")
+            n = row["current_attempt"]
+            self.db.execute(
+                "INSERT INTO wait_owners VALUES(?,?,?,?)",
+                (wait[0], other, n, self.attempt(other, n)["agent"]),
+            )
+        self._check_owners(job, number)
+
+    def _check_owners(self, job, number):
+        groups = {}
+        for w in self.ledger.rows(
+            """SELECT w.id,w.reason,w.target,o.resolver,o.owner,o.attempt,
+             j.current_attempt,j.state FROM waits w JOIN wait_owners o ON w.id=o.wait_id
+             JOIN jobs j ON j.id=o.resolver
+             WHERE w.job=? AND w.attempt=? AND w.required AND w.resolved_at IS NULL""",
+            job,
+            number,
+        ):
+            groups.setdefault((w["reason"], w["target"]), []).append(w)
+        if not groups:
+            return
+        blocked, _ = self.blocked_by(job)
+        for key, entries in groups.items():
+            if not any(
+                e["resolver"] not in blocked
+                and e["attempt"] == e["current_attempt"]
+                and e["state"] not in ("failed", "cancelled")
+                for e in entries
+            ):
+                owners = [(e["resolver"], e["owner"]) for e in entries]
+                raise OnHold(f"必須待機の循環または解消担当の変更です。{job} {key} {owners}")
 
     def _unconfirmed(self, job):
         return (
@@ -215,6 +276,7 @@ class JobManager:
         action,
         *,
         actor,
+        resolvers=None,
         reason=None,
         target=None,
         required=True,
@@ -257,7 +319,11 @@ class JobManager:
                 raise ValueError("安全に停止した工程の境界で一時停止してください。")
             self._checkpoint(old, checkpoint, remaining_ms, counters)
             return "suspended"
+        if action == "reassign_wait":
+            self._owners(job, number, reason, target, resolvers)
+            return state
         if action == "resume":
+            self._check_owners(job, number)
             if state != "suspended":
                 raise ValueError("明示停止中の試行を指定してください。")
             self.versions.check(job, number)
@@ -289,6 +355,8 @@ class JobManager:
                    VALUES (?,?,?,?,?,?)""",
                 (job, number, reason, target, required, now()),
             )
+            if resolvers is not None:
+                self._owners(job, number, reason, target, resolvers)
             return "waiting" if required else state
         if action == "resolve":
             if (

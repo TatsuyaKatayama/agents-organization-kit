@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 11
+VERSION = 12
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,17 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    12: """
+CREATE TABLE handoffs (id INTEGER PRIMARY KEY,request TEXT REFERENCES external_work,owner TEXT,actor TEXT,evidence TEXT,at TEXT);
+CREATE TABLE wait_owners (wait_id INTEGER REFERENCES waits,resolver INTEGER REFERENCES jobs,attempt INTEGER,owner TEXT,PRIMARY KEY(wait_id,resolver));
+CREATE TABLE managed_requests (request TEXT PRIMARY KEY,job INTEGER,attempt INTEGER,session INTEGER REFERENCES sessions,operation TEXT,digest TEXT,outcome TEXT,at TEXT,FOREIGN KEY(job,attempt) REFERENCES attempts);
+ALTER TABLE directives ADD COLUMN identity TEXT;
+ALTER TABLE directives ADD COLUMN expires TEXT;
+UPDATE directives SET identity=source;
+CREATE TABLE instruction_events (id INTEGER PRIMARY KEY,project TEXT,scope TEXT,identity TEXT,source TEXT,action TEXT,state TEXT,actor TEXT,at TEXT,expires TEXT);
+INSERT INTO instruction_events(project,scope,identity,source,action,state,actor,at)
+ SELECT d.project,d.scope,d.identity,d.source,'migration',d.state,m.sender,m.sent FROM directives d JOIN messages m ON m.id=d.source;
+""",
     11: """
 CREATE TABLE organization_designs (name TEXT,revision TEXT,analysis TEXT,version TEXT,body TEXT NOT NULL,PRIMARY KEY(name,revision));
 CREATE TABLE adoptions (id INTEGER PRIMARY KEY,project TEXT REFERENCES projects,name TEXT,revision TEXT,actor TEXT,reason TEXT,at TEXT,FOREIGN KEY(name,revision) REFERENCES organization_designs);
