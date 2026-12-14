@@ -132,7 +132,7 @@ class RestoreUnsupported(ValueError):
     pass
 
 
-async def resume_session(org, source, task, timeout=120, handoff=None):
+async def resume_session(org, source, task, timeout=120, handoff=None, *, check=None, refs=()):
     with connect(org) as ledger:
         old = usage.source_info(ledger, source)
     return await ask(
@@ -143,6 +143,8 @@ async def resume_session(org, source, task, timeout=120, handoff=None):
         timeout=timeout,
         source=source,
         handoff=handoff,
+        check=check,
+        refs=refs,
     )
 
 
@@ -156,6 +158,8 @@ async def ask(
     *,
     source: int | None = None,
     handoff: str | None = None,
+    check=None,
+    refs=(),
 ):
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
@@ -164,7 +168,7 @@ async def ask(
     workspace = org.workspace(project)
     with connect(org) as ledger:
         session, job, external, mode = usage.begin(
-            ledger, target, project, task, parent, source, handoff
+            ledger, target, project, task, parent, source, handoff, check=check, refs=refs
         )
     client = ActivityClient(org, session, job)
     client.restore_id = external

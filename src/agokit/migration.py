@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 3
+VERSION = 4
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,15 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    4: """
+CREATE TABLE task_edges (project TEXT REFERENCES projects,parent TEXT,child TEXT,PRIMARY KEY(project,child));
+CREATE TABLE workflow_scopes (job INTEGER PRIMARY KEY REFERENCES jobs,scope TEXT,agent TEXT,name TEXT);
+CREATE TABLE completed_steps (job INTEGER, attempt INTEGER, step TEXT, result TEXT, PRIMARY KEY(job,attempt,step), FOREIGN KEY(job,attempt) REFERENCES attempts);
+CREATE TABLE messages (id TEXT PRIMARY KEY,job INTEGER,attempt INTEGER,sender TEXT,recipient TEXT,purpose TEXT,refs TEXT,sent TEXT,received TEXT,opened TEXT,answer TEXT,answered TEXT,FOREIGN KEY(job,attempt) REFERENCES attempts);
+CREATE TABLE session_sources (root INTEGER REFERENCES sessions,ref TEXT,PRIMARY KEY(root,ref));
+CREATE TABLE directives (project TEXT REFERENCES projects,scope TEXT,source TEXT REFERENCES messages, state TEXT,judge TEXT,PRIMARY KEY(project,scope,source));
+CREATE UNIQUE INDEX active_directive ON directives(project,scope) WHERE state='active';
+""",
     3: """
 CREATE TABLE invocations (
     token TEXT PRIMARY KEY, job INTEGER, attempt INTEGER, operation TEXT, digest TEXT,
