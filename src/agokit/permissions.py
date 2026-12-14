@@ -30,17 +30,9 @@ class PermissionManager:
 
     def check_state(self, job):
         row, owner, rule = self._scope(job)
-        if (
-            row["state"] == "unknown"
-            or self.db.db.execute(
-                "SELECT 1 FROM invocations WHERE job=? AND state='unknown'", (job,)
-            ).fetchone()
-            or self.db.db.execute(
-                """SELECT 1 FROM approvals a JOIN approval_uses u ON u.approval=a.id
-               WHERE a.job=? AND u.state='unknown'""",
-                (job,),
-            ).fetchone()
-        ):
+        from .jobs import JobManager
+
+        if row["state"] == "unknown" or JobManager(self.db)._unconfirmed(job):
             raise OnHold("未終了または結果不明の処理を照合してください。")
         if row["state"] != "approval":
             raise ValueError("判定可能なワークフローのジョブを指定してください。")

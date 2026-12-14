@@ -1,3 +1,4 @@
+from contextlib import chdir
 from datetime import UTC, datetime, timedelta
 
 from test_cli import OrganizationCase
@@ -116,6 +117,30 @@ class PlanningTest(OrganizationCase):
                 s.review(key, self.org.secretary, "ok")
             skill.write_text(text, encoding="utf8")
             self.assertTrue(s.review(key, self.org.secretary, "ok"))
+
+    def test_separate_candidate(self):
+        root = self.root.parent / "stage"
+        self.run_cli("init", str(root))
+        add_echo(root)
+        source = Organization.load(root)
+        with chdir(root):
+            run = self.run_cli("quality", "run", "demo")
+        with connect(self.org) as db:
+            args = ("review", {"demo": run["id"]})
+            with self.assertRaises(OnHold):
+                SkillManager(db, lambda *args: Access.DENY, source=source).stage(
+                    *args, actor="checker"
+                )
+            m = SkillManager(db, allow, source=source)
+            key = m.stage(*args, actor="checker")
+            self.assertTrue(m.review(key, self.org.secretary, "qa"))
+            self.assertFalse(db.rows("SELECT * FROM quality_runs"))
+
+    def test_views(self):
+        with connect(self.org) as db:
+            views = OrganizationManager(db, allow).views()
+            self.assertEqual(views["agent_skills"]["checker"], ["review"])
+            self.assertEqual(views["skill_tools"]["review"], [])
 
     def test_proposer(self):
         with (self.root / "tests/demo.yaml").open("a", encoding="utf8") as f:

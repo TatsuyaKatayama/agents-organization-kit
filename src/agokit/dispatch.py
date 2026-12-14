@@ -53,6 +53,7 @@ class ActivityClient:
         self.usage = {}
         self.mode = "new"
         self.restore_id = None
+        self.check = None
 
     async def auth_status_update(self, state, **kwargs):
         self.record("auth_status_update")
@@ -100,6 +101,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
         if info.protocol_version != PROTOCOL_VERSION:
             raise ValueError("ACP のバージョンが一致しません。")
+        with connect(client.org) as ledger:
+            usage.verify_turn(ledger, client.session, deployment, client.check)
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
@@ -121,13 +124,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
         with connect(client.org) as ledger:
-            from .runtime import DeploymentManager
-
-            generation = ledger.db.execute(
-                "SELECT generation FROM acp_runs WHERE session=?", (client.session,)
-            ).fetchone()[0]
-            if DeploymentManager(ledger).current(deployment) != generation:
-                raise ValueError("送信前に配置が変更されました。")
+            usage.verify_turn(ledger, client.session, deployment, client.check)
             ledger.bind_acp(client.session, client.external_id)
         result = await conn.prompt(
             session_id=client.external_id, prompt=[TextContentBlock(text=prompt)]
@@ -182,6 +179,7 @@ async def ask(
             ledger, target, project, task, parent, source, handoff, check=check, refs=refs
         )
     client = ActivityClient(org, session, job)
+    client.check = check
     client.restore_id = external
     client.mode = mode
     if handoff:

@@ -110,6 +110,28 @@ class OrganizationManager:
             *astuple(ref),
         )
 
+    def views(self):
+        """Derive direct reporting and declared tool references, including nested skills."""
+        from .deployment import skill_texts
+        from .organization import Organization, read_markdown, validate_id
+
+        org = Organization.load(self.ledger.org.root)
+        agents = {agent: sorted(skill_texts(org, agent)) for agent in org.agents}
+        tools = {}
+        for file in sorted((org.root / "skills").glob("*/SKILL.md")):
+            skill = validate_id(file.parent.name)
+            meta, _ = read_markdown(file)
+            declared = meta.get("tools", [])
+            if not isinstance(declared, list):
+                raise TypeError("スキルの tools はリストで指定してください。")
+            tools[skill] = sorted({validate_id(item) for item in declared})
+        return {
+            "departments": dict(self.db.execute("SELECT name,parent FROM departments")),
+            "reporting": self.ledger.rows("SELECT * FROM reporting ORDER BY agent,supervisor"),
+            "agent_skills": agents,
+            "skill_tools": tools,
+        }
+
     def department(self, name, parent=None):
         if (
             not name.strip()

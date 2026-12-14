@@ -102,6 +102,12 @@ class LearningTest(OrganizationCase):
             with self.assertRaises(OnHold):
                 m.decide(b, self.owner, "apply", "changed rules")
             rule[0] = "old"
+            path = self.root / "skills/review/SKILL.md"
+            saved = path.read_bytes()
+            path.write_bytes(saved + b"changed")
+            with self.assertRaises(OnHold):
+                m.decide(b, self.owner, "apply", "stale")
+            path.write_bytes(saved)
             m.decide(b, self.owner, "apply", "approved")
             with self.assertRaises(OnHold):
                 m.decide(c, self.owner, "apply", "stale")

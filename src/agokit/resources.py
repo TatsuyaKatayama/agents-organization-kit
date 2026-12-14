@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+from .execution import OnHold
 from .jobs import JobManager
 from .ledger import now
 
@@ -64,6 +65,19 @@ class ResourceManager:
         if row["current_attempt"] != attempt or row["state"] != "pending":
             raise ValueError("未開始の現試行を指定してください。")
         self.jobs.versions.check(job, attempt)
+        blocked, remaining = self.jobs.blocked_by(job)
+        for name, count in needs.items():
+            if remaining[name] < count <= limits[name]:
+                holders = [
+                    owner
+                    for owner, data in self.db.execute(
+                        "SELECT job,needs FROM reservations WHERE state='held'"
+                    )
+                    if owner in blocked and name in json.loads(data)
+                ]
+                raise OnHold(
+                    f"資源待機が循環します。対象 {name}、保持ジョブ {holders}、要求ジョブ {job}。停止確認後に解放してください。"
+                )
         key = self.db.execute(
             """INSERT INTO reservations(job,attempt,token,needs,priority,requested_at,state)
             VALUES (?,?,?,?,?,?,'waiting')""",

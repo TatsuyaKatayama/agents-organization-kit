@@ -31,6 +31,39 @@ class JobManager:
             if parent["current_attempt"] != row["parent_attempt"] or parent["state"] in FINAL:
                 raise ValueError("親の現試行と一致しません。")
 
+    def blocked_by(self, job):
+        """Find jobs that cannot finish while job stays blocked. Include only mandatory edges."""
+        edges = list(
+            self.db.execute("""SELECT parent,id FROM jobs WHERE parent IS NOT NULL
+            AND state NOT IN ('completed','failed','cancelled')
+            UNION SELECT w.job,CAST(substr(w.target,5) AS INTEGER) FROM waits w
+            JOIN jobs j ON j.id=w.job AND j.current_attempt=w.attempt
+            WHERE w.required AND w.resolved_at IS NULL AND w.target LIKE 'job:%'""")
+        )
+        limits = dict(self.db.execute("SELECT name,capacity FROM capacities"))
+        held = []
+        waiting = []
+        for owner, needs, state in self.db.execute(
+            "SELECT job,needs,state FROM reservations WHERE state IN ('waiting','held')"
+        ):
+            (held if state == "held" else waiting).append((owner, json.loads(needs)))
+        # Start with every possible waiter. Eliminate jobs with a path to completion,
+        # releasing only their capacity in this simulation.
+        blocked = {job} | {a for a, _ in edges} | {owner for owner, _ in waiting}
+        while True:
+            dependent = {job} | {a for a, b in edges if b in blocked}
+            remaining = limits.copy()
+            for owner, needs in held:
+                if owner in blocked:
+                    for name, count in needs.items():
+                        remaining[name] -= count
+            for owner, needs in waiting:
+                if any(remaining[k] < count <= limits[k] for k, count in needs.items()):
+                    dependent.add(owner)
+            if blocked == dependent:
+                return blocked, remaining
+            blocked = dependent
+
     def _unconfirmed(self, job):
         return (
             self.db.execute(
@@ -244,16 +277,7 @@ class JobManager:
                     or (reason == "child" and other["parent"] != job)
                 ):
                     raise ValueError("待機先を確認してください。")
-                if self.db.execute(
-                    """WITH RECURSIVE chain(id) AS (
-                    SELECT ? UNION SELECT CAST(substr(w.target,5) AS INTEGER) FROM chain c
-                    JOIN waits w ON w.job=c.id JOIN jobs j ON j.id=c.id AND j.current_attempt=w.attempt
-                    WHERE w.required AND w.resolved_at IS NULL AND w.target LIKE 'job:%'
-                    UNION SELECT j.id FROM jobs j JOIN chain c ON j.parent=c.id
-                    WHERE j.state NOT IN ('failed','cancelled','completed')
-                    ) SELECT 1 FROM chain WHERE id=?""",
-                    (dependency, job),
-                ).fetchone():
+                if dependency in self.blocked_by(job)[0]:
                     raise OnHold("必須待機が循環します。")
             if reason == "approval" and target == "workflow":
                 raise ValueError("成果決裁待ちは実行コアが設定します。")

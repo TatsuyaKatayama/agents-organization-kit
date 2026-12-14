@@ -85,6 +85,19 @@ def begin(db, deployment, project, task, parent, source, handoff, *, check=None,
     return session, job, external, mode
 
 
+def verify_turn(db, session, deployment, check):
+    row = db.db.execute(
+        """SELECT t.root,s.project,a.generation FROM acp_turns t
+        JOIN sessions s ON s.id=t.session JOIN acp_runs a ON a.session=s.id
+        WHERE t.session=? AND s.closed_at IS NULL""",
+        (session,),
+    ).fetchone()
+    if not row or DeploymentManager(db).current(deployment) != row["generation"]:
+        raise ValueError("送信前に配置が変更されました。")
+    manager = SessionManager(db, check)
+    manager.verify(row["project"], deployment.agent, manager.sources(row["root"]))
+
+
 def save(db, session, mode, usage):
     db.db.execute(
         "UPDATE acp_turns SET mode=?,usage=? WHERE session=?", (mode, json.dumps(usage), session)
