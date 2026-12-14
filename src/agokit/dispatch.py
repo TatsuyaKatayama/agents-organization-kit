@@ -168,58 +168,67 @@ async def ask(
     handoff: str | None = None,
     check=None,
     refs=(),
+    command_id=None,
 ):
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
-    target = Deployment.load(org, deployment)
-    require_environment(org, target)
-    workspace = org.workspace(project)
-    with connect(org) as ledger:
-        session, job, external, mode = usage.begin(
-            ledger, target, project, task, parent, source, handoff, check=check, refs=refs
-        )
-    client = ActivityClient(org, session, job)
-    client.check = check
-    client.restore_id = external
-    client.mode = mode
-    if handoff:
-        task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
-    state, reason = "unknown", "interrupted"
-    try:
-        with codex_notifications():
-            async with asyncio.timeout(timeout):
-                reason = await turn(client, target, workspace, task)
-        state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
-    except wsl.WslError:
-        state, reason = "failed", "wsl_workspace"
-        raise
-    except RestoreUnsupported:
-        state, reason = "failed", "unsupported"
-        raise
-    except TimeoutError as exc:
-        reason = "timeout"
-        raise ValueError(f"ジョブ {job}: {timeout}秒で時間切れ。実行結果は未確認です。") from exc
-    except Exception as exc:
-        reason = type(exc).__name__
-        state = "failed" if client.external_id is None else "unknown"
-        tip = (
-            " 復元できない場合は --handoff で要約を渡せます。"
-            if external and not client.external_id
-            else ""
-        )
-        raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
-    finally:
+    from .intake import activity, bind
+
+    with activity(
+        org, "ask", [deployment, project, task, parent, source, handoff], token=command_id
+    ):
+        target = Deployment.load(org, deployment)
+        require_environment(org, target)
+        workspace = org.workspace(project)
         with connect(org) as ledger:
-            usage.save(ledger, session, client.mode, client.usage)
-            row = ledger.end_acp(job, session, reason, state)
-    return {
-        "job": job,
-        "session": session,
-        "source": source,
-        "mode": client.mode,
-        "usage": client.usage,
-        "external_id": client.external_id,
-        "state": row["state"],
-        "stop_reason": reason,
-        "response": "".join(client.chunks),
-    }
+            session, job, external, mode = usage.begin(
+                ledger, target, project, task, parent, source, handoff, check=check, refs=refs
+            )
+            bind(ledger, job)
+        client = ActivityClient(org, session, job)
+        client.check = check
+        client.restore_id = external
+        client.mode = mode
+        if handoff:
+            task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
+        state, reason = "unknown", "interrupted"
+        try:
+            with codex_notifications():
+                async with asyncio.timeout(timeout):
+                    reason = await turn(client, target, workspace, task)
+            state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
+        except wsl.WslError:
+            state, reason = "failed", "wsl_workspace"
+            raise
+        except RestoreUnsupported:
+            state, reason = "failed", "unsupported"
+            raise
+        except TimeoutError as exc:
+            reason = "timeout"
+            raise ValueError(
+                f"ジョブ {job}: {timeout}秒で時間切れ。実行結果は未確認です。"
+            ) from exc
+        except Exception as exc:
+            reason = type(exc).__name__
+            state = "failed" if client.external_id is None else "unknown"
+            tip = (
+                " 復元できない場合は --handoff で要約を渡せます。"
+                if external and not client.external_id
+                else ""
+            )
+            raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
+        finally:
+            with connect(org) as ledger:
+                usage.save(ledger, session, client.mode, client.usage)
+                row = ledger.end_acp(job, session, reason, state)
+        return {
+            "job": job,
+            "session": session,
+            "source": source,
+            "mode": client.mode,
+            "usage": client.usage,
+            "external_id": client.external_id,
+            "state": row["state"],
+            "stop_reason": reason,
+            "response": "".join(client.chunks),
+        }

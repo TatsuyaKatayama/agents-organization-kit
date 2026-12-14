@@ -27,6 +27,66 @@ git clone --branch v0.1.0 https://github.com/TatsuyaKatayama/agents-organization
 cd agents-organization-kit
 ```
 
+## 開発版で組織を起動・終了する
+
+`develop` を取得した管理 PC で Python 3.11 以上の仮想環境を有効にし、リポジトリ直下で `python -m pip install -e .` を実行します。以下は PowerShell の例です。受付管理は組織ごとに選べます。従来の `agokit init` だけで作った組織は単発運用を続けられます。
+
+### 初期構築
+
+まず秘書と確認担当を用意します。新規の組織名と既存のディレクトリ名が重複しないことを確認してください。
+
+```powershell
+agokit setup ..\MyOrg
+Set-Location ..\MyOrg
+agokit agent add checker --instructions "計算条件を確認し、根拠を報告する"
+```
+
+WSL 上で導入・認証済みの Kiro Agent Server（KAS）を使う場合は、組織直下に `setup.yaml` を作ります。配布名と実行ファイルは実際の環境に合わせます。秘書一人で始める場合は担当者追加と YAML、配置試験を省略できます。
+
+```yaml
+kas:
+  checker-kiro:
+    agent: checker
+    distribution: Ubuntu
+    executable: /home/example/.local/bin/kiro-cli
+teams:
+  analysis:
+    roles:
+      reviewer: checker
+```
+
+同一 LAN の別 PC では `distribution` の代わりに `host: compute` を書き、管理 PC に `hosts/compute.yaml` を用意します。[配置条件と SSH の設定](docs/共通ツール・スキル・ワークフロー設計.md#placement)に従い、登録した接続先と実効設定を照合します。接続先は POSIX 環境を想定し、`sha256sum` と書込み可能な専用作業ルートが必要です。LAN の試験では作業ルートに一意な試験用ディレクトリを作成し、検査後も残します。
+
+```powershell
+$plan = agokit --json setup | ConvertFrom-Json
+$plan | ConvertTo-Json -Depth 6
+agokit deployment test checker-kiro --candidate $plan.candidate --connect
+```
+
+`--connect` は実際に ACP セッションを開き、プロンプトを送らずに閉じます。応答まで確かめる場合だけ `--connect` を `--prompt --test-id check-001` に置き換えます。モデルの利用料が発生する場合があります。同じ試験 ID の再指定では再送しません。
+
+差分と試験結果を確認し、管理 PC の所有者としてその候補の適用を承認する場合に実行します。
+
+```powershell
+agokit setup --apply $plan.candidate
+```
+
+試験が未実施・不合格の配置は `unavailable` に残ります。配置を有効にするには同じ候補の試験に合格してから24時間以内に適用します。変更時は受付を閉じてから `setup` で候補を作り直し、使用する配置をそれぞれ再試験してください。組織直下の定義は編集用です。実行中の構成は `.agokit/versions/` に保存され、次の適用まで変わりません。
+
+### 日常運用
+
+```powershell
+$run = agokit --json start | ConvertFrom-Json
+agokit status
+agokit project create demo  # 案件の作成は初回のみ
+agokit ask checker-kiro "計算条件を確認してください" --project demo
+agokit stop --generation $run.generation --wait 10
+```
+
+`start` は新しい業務の受付を開きます。秘書アプリは利用者が開き、KAS は依頼時に起動します。`stop` は受付を閉じ、承認待ちや未確認の計算枠を残します。`closing`（終了コード 2）の場合は処理の完了後に同じ世代で再確認してください。翌日は同じ組織で `agokit start` から再開します。
+
+中断した依頼は `agokit --json status` の `pending` で確認します。元の処理が終了した根拠を得てから `agokit reconcile <呼出しID> --outcome failed --evidence "確認根拠"` で記録します。成功を確認したときは `succeeded` を使います。配置試験の照合には `--test` を付けて試験 ID を指定します。照合した試験を合格に切り替えることはできません。詳細は[運用設計](docs/共通ツール・スキル・ワークフロー設計.md#operations)を参照してください。
+
 ## Windows で始める
 
 Python 3.11 以上と Git を使います。本体のリポジトリで、以下を PowerShell から実行します。

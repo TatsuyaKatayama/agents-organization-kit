@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import socket
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -10,6 +11,7 @@ from . import probes
 from .configuration import files, hashes, load_version, snapshot, verify
 from .deployment import Deployment
 from .execution import Access, OnHold
+from .intake import claim_file, recover
 from .ledger import connect, now, read_only
 from .operations import OperationService
 from .organization import Organization, initialize
@@ -70,6 +72,7 @@ class SetupService:
         for path in sorted((candidate.root / "teams").glob("*.yaml")):
             teams[path.stem] = Team.load(candidate, path.stem).members
         with connect(self.org) as ledger:
+            recover(ledger)
             row = OperationService(ledger).row()
             if row and row["organization"] != candidate.name:
                 raise ValueError("管理中の組織名を変更できません。")
@@ -95,6 +98,9 @@ class SetupService:
             for name, target in targets.items():
                 test = _latest(ledger, key, name)
                 target["test"] = test["state"] if test else "untested"
+                if test:
+                    target["test_id"] = test["id"]
+                    target["tested_at"] = test["at"]
             info["next_actions"] = [
                 f"agokit deployment test {name} --candidate {key} --connect"
                 for name, t in targets.items()
@@ -104,6 +110,11 @@ class SetupService:
             return info
 
     def test(self, key, name, mode, test_id):
+        lock = uuid4().hex
+        with claim_file(self.org, lock):
+            return self._test(key, name, mode, test_id, lock)
+
+    def _test(self, key, name, mode, test_id, lock):
         if mode == "prompt" and not test_id:
             raise ValueError("課金の可能性があるため --test-id を指定してください。")
         test_id = test_id or uuid4().hex
@@ -116,6 +127,8 @@ class SetupService:
                 return self._result(prior)
             if plan["approved"]:
                 raise OnHold("適用済みです。新しい候補を作成してください。")
+            if not test_id.strip():
+                raise ValueError("試験 ID が必要です。")
             org = load_version(self.org.base, plan["config"])
             target = Deployment.load(org, name)
             if ledger.db.execute(
@@ -124,8 +137,17 @@ class SetupService:
             ).fetchone():
                 raise OnHold("進行中または結果不明の配置試験があります。")
             ledger.db.execute(
-                """INSERT INTO setup_tests VALUES (?,?,?,?,?,NULL,'reserved','user',?,NULL)""",
-                (test_id, key, name, mode, target.summary()["revision"], now()),
+                """INSERT INTO setup_tests VALUES (?,?,?,?,?,NULL,'reserved','user',?,NULL,?,?)""",
+                (
+                    test_id,
+                    key,
+                    name,
+                    mode,
+                    target.summary()["revision"],
+                    now(),
+                    socket.gethostname(),
+                    lock,
+                ),
             )
 
         def mark_prompt():
@@ -144,6 +166,7 @@ class SetupService:
         detail = None
         try:
             binary = probes.executable_hash(target)
+            verify(org.root, plan["config"])
             passed = asyncio.run(probes.probe(target, mode, mark_prompt))
             state = "passed" if passed else "failed"
             if not passed:
@@ -232,12 +255,7 @@ class SetupService:
             ledger.db.execute(
                 "UPDATE setup_plans SET approved=?,actor='user' WHERE id=?", (now(), key)
             )
-            return {
-                **ops.status(),
-                "activated": sorted(prepared),
-                "unavailable": sorted(tests.keys() - prepared.keys()),
-                "held": report["held"],
-            }
+            return ops.status()
 
 
 def prepare(directory, apply):
@@ -249,7 +267,7 @@ def prepare(directory, apply):
     org = Organization.load(path, draft=True)
     service = SetupService(org)
     if apply:
-        raise OnHold("受付管理の有効化は業務入口の統合後に利用できます。")
+        return service.apply(apply)
     return service.plan()
 
 

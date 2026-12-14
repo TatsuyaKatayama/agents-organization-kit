@@ -121,6 +121,13 @@ def generate(data):
             name,
             {"agent": validate_id(entry.get("agent")), "runtime": name, "host": host},
         )
+    by_agent = {}
+    for filename, raw in data.items():
+        if filename.startswith("deployments/") and filename.endswith(".yaml"):
+            entry = yaml.safe_load(raw)
+            if not isinstance(entry, dict):
+                raise ValueError(f"{filename}: 配置定義を確認してください。")
+            by_agent.setdefault(validate_id(entry.get("agent")), []).append(Path(filename).stem)
     held = {}
     for name, team in spec.get("teams", {}).items():
         validate_id(name)
@@ -137,13 +144,7 @@ def generate(data):
         for role, agent in team["roles"].items():
             validate_id(role)
             validate_id(agent)
-            matches = [
-                Path(k).stem
-                for k, v in data.items()
-                if k.startswith("deployments/")
-                and k.endswith(".yaml")
-                and yaml.safe_load(v).get("agent") == agent
-            ]
+            matches = by_agent.get(agent, [])
             if len(matches) != 1:
                 held[name] = f"{role} の配置を一意に決定できません。"
                 break

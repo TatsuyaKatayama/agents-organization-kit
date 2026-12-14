@@ -105,7 +105,17 @@ def require_environment(org, target):
 
 
 def run_tool(org, deployment, tool, project, timeout=120, parent=None):
-    target = Deployment.load(org, deployment, resolve=False)
+    from .intake import activity
+
+    with activity(org, "tool", [deployment, tool, project, parent]):
+        return _run_tool(org, deployment, tool, project, timeout, parent)
+
+
+def _run_tool(org, deployment, tool, project, timeout, parent):
+    from .intake import bind, gate
+    from .runtime import DeploymentManager
+
+    target = Deployment.load(org, deployment, resolve=bool(org.home))
     if not target.environment or tool not in target.environment["tools"]:
         raise ValueError(f"配置に割り当てられていないツールです: {tool}")
     if timeout < 1:
@@ -113,9 +123,12 @@ def run_tool(org, deployment, tool, project, timeout=120, parent=None):
     require_environment(org, target)
     spec = target.environment["tools"][tool]
     with connect(org) as db:
+        if org.home:
+            DeploymentManager(db).current(target)
         session = db.open_session(project, target.agent)["id"]
         ref = VersionRef("deployment", deployment, target.summary()["revision"])
         job = db.create_job(f"{deployment}: {tool}", session, parent, refs=(ref,))["id"]
+        bind(db, job)
         db.update_job(job, session, "running", note=target.summary()["revision"])
     state, note = "unknown", "interrupted"
     try:
@@ -123,6 +136,9 @@ def run_tool(org, deployment, tool, project, timeout=120, parent=None):
             code, text = invoke(spec["probe"], org.root, min(timeout, 10))
             if code or spec.get("expect", "") not in text:
                 raise ValueError(f"{tool} の実行条件を満たしていません。")
+        if org.home:
+            with connect(org) as db:
+                gate(db)
         code, text = invoke(spec["command"], org.workspace(project), timeout)
         state = "completed" if code == 0 else "failed"
         note = f"exit={code}"

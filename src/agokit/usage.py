@@ -86,6 +86,9 @@ def begin(db, deployment, project, task, parent, source, handoff, *, check=None,
 
 
 def verify_turn(db, session, deployment, check):
+    from .intake import gate
+
+    gate(db)
     row = db.db.execute(
         """SELECT t.root,s.project,a.generation FROM acp_turns t
         JOIN sessions s ON s.id=t.session JOIN acp_runs a ON a.session=s.id

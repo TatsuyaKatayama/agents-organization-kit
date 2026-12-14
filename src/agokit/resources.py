@@ -49,6 +49,9 @@ class ResourceManager:
     def reserve_resources(self, job, attempt, token, needs, *, priority=0):
         if not token or not needs or type(priority) is not int or not 0 <= priority <= 100:
             raise ValueError("要求 ID、必要量、優先度を確認してください。")
+        from .intake import gate
+
+        gate(self.ledger)
         limits = self.get_resources()["limits"]
         if any(k not in limits or type(v) is not int or v < 1 for k, v in needs.items()):
             raise ValueError("未登録の資源または不正な数量です。")

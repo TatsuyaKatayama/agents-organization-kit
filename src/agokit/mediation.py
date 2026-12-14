@@ -68,6 +68,9 @@ class WorkflowManager(JobManager):
         return scope
 
     def current(self, job, attempt):
+        from .intake import gate
+
+        gate(self.ledger)
         row = self.ledger._job(job)
         self._live(row)
         if (

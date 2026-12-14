@@ -52,6 +52,30 @@ class SetupTest(OrganizationCase):
         with self.assertRaisesRegex(ValueError, "保存時"):
             SetupService(Organization.load(self.root)).apply(plan["candidate"])
 
+    def test_wsl_launcher_releases_temporary_folder(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        from agokit.probes import probe
+
+        target = Mock(
+            remote=None, command=["wsl.exe", "--distribution", "Ubuntu", "--exec", "/bin/kiro"]
+        )
+        conn = AsyncMock()
+        conn.initialize.return_value.protocol_version = 1
+        conn.new_session.return_value.session_id = "fresh"
+        with (
+            patch("agokit.probes.spawn_agent_process") as spawn,
+            patch("agokit.probes.wsl.launch") as launcher,
+        ):
+            spawn.return_value.__aenter__.return_value = (conn, None)
+            launcher.return_value = (target.command, "/tmp/test")
+            self.assertTrue(asyncio.run(probe(target, "connect", self.fail)))
+            folder = launcher.call_args.args[1]
+            self.assertEqual(spawn.call_args.kwargs["cwd"], folder.parent)
+            self.assertFalse(folder.exists())
+            conn.prompt.assert_not_awaited()
+
     def test_wsl_plan(self):
         add_echo(self.root)
         Path("setup.yaml").write_text("""kas:

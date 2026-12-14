@@ -82,11 +82,12 @@ def parser():
     inspect = targets.add_parser("show", help="起動せずに配置と共有スキルを確認")
     inspect.add_argument("deployment")
     inspect.set_defaults(action="deployment")
-    ask = commands.add_parser("ask", help="ローカルの ACP 担当者に1件依頼")
+    ask = commands.add_parser("ask", help="登録済みの ACP 担当者に1件依頼")
     ask.add_argument("deployment")
     ask.add_argument("task")
     ask.add_argument("--project", required=True)
     ask.add_argument("--parent", type=int)
+    ask.add_argument("--command-id")
     ask.add_argument("--timeout", type=int, default=120, help="待ち時間の上限（秒）")
     ask.set_defaults(action="ask")
 
@@ -229,6 +230,10 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "reconcile_call":
+        from .intake import reconcile
+
+        return reconcile(org, **args)
     if action == "deployment_test":
         from .setup import SetupService
 
@@ -272,6 +277,22 @@ def run(args):
         return asyncio.run(resume_session(org, **args))
     if action == "extension":
         handler = args.pop("handler")
+        from . import authoring
+
+        if org.home and handler in (
+            authoring.agent_add,
+            authoring.skill_add,
+            authoring.team_add,
+            authoring.workflow_create,
+            authoring.deployment_add,
+            authoring.runtime_add,
+        ):
+            org = Organization.load(org.base, draft=True)
+        if args.get("probe") and org.home:
+            from .intake import activity
+
+            with activity(org, "probe", args):
+                return handler(org, **args)
         return handler(org, **args)
     if action.startswith("quality_"):
         from .quality import check_skill, compare, evaluate, impact, report
@@ -288,6 +309,8 @@ def run(args):
     if action.startswith("package_"):
         from .packages import build, install, restore
 
+        if org.home and action in ("package_install", "package_restore"):
+            org = Organization.load(org.base, draft=True)
         if action == "package_build":
             return build(org, **args)
         if action == "package_restore":
@@ -316,6 +339,10 @@ def run(args):
 
         return asyncio.run(ask(org, **args))
     with connect(org) as ledger:
+        if action in ("open_session", "create_project", "attach"):
+            from .intake import gate
+
+            gate(ledger)
         if action == "control":
             from .jobs import JobManager
 
