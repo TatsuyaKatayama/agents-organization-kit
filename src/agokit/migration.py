@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 1
+VERSION = 2
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -82,15 +82,44 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 """
 
 
+STEPS = {
+    2: """
+CREATE TABLE capacities (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL);
+CREATE TABLE reservations (
+    id INTEGER PRIMARY KEY, job INTEGER, attempt INTEGER, token TEXT, needs TEXT,
+    priority INTEGER, requested_at TEXT, state TEXT, review_at TEXT, evidence TEXT,
+    UNIQUE(job,attempt,token), FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+CREATE UNIQUE INDEX one_request ON reservations(job,attempt) WHERE state IN ('waiting','held');
+CREATE TABLE artifacts (
+    id INTEGER PRIMARY KEY, name TEXT, version TEXT, project TEXT,
+    job INTEGER, attempt INTEGER, author TEXT, manifest TEXT, created_at TEXT,
+    UNIQUE(project,name,version), FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+CREATE TABLE evaluations (
+    id INTEGER PRIMARY KEY, artifact INTEGER REFERENCES artifacts, project TEXT, purpose TEXT,
+    criteria TEXT, reviewer TEXT, verdict TEXT, conditions TEXT, evidence TEXT, at TEXT
+);
+CREATE TABLE acceptances (
+    id INTEGER PRIMARY KEY, artifact INTEGER REFERENCES artifacts, evaluation INTEGER REFERENCES evaluations,
+    project TEXT, purpose TEXT, name TEXT, actor TEXT, previous INTEGER REFERENCES acceptances, at TEXT
+);
+CREATE INDEX accepted_scope ON acceptances(project,purpose,name,id);
+""",
+}
+
+
 def initialize(db, base):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version == VERSION:
         return
-    if version:
+    if version > VERSION:
         raise ValueError("管理台帳の版がこの agokit と一致しません。")
     # executescript would implicitly commit BEGIN IMMEDIATE before upgrading.
     statement = ""
-    for line in (base + UPGRADE).splitlines(keepends=True):
+    script = base + UPGRADE if version == 0 else ""
+    script += "".join(STEPS[i] for i in range(max(version, 1) + 1, VERSION + 1))
+    for line in script.splitlines(keepends=True):
         statement += line
         if sqlite3.complete_statement(statement):
             db.execute(statement)

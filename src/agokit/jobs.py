@@ -236,6 +236,14 @@ class JobManager:
             )
             return "waiting" if required else state
         if action == "resolve":
+            if (
+                reason == "resource"
+                and self.db.execute(
+                    "SELECT 1 FROM reservations WHERE job=? AND attempt=? AND id=? AND state='waiting'",
+                    (job, number, target),
+                ).fetchone()
+            ):
+                raise OnHold("未確保の資源があります。")
             if request_id != old["request_id"] or outcome not in ("met", "impossible"):
                 raise ValueError("依頼 ID または解消結果を確認してください。")
             if reason == "approval" and target == "workflow":
@@ -282,6 +290,13 @@ class JobManager:
             (job,),
         ).fetchone():
             raise OnHold("外部処理の停止を確認してください。")
+        if self.db.execute(
+            "SELECT 1 FROM reservations WHERE job=? AND state='held'", (job,)
+        ).fetchone():
+            raise OnHold("前試行の資源返却が必要です。")
+        self.db.execute(
+            "UPDATE reservations SET state='cancelled' WHERE job=? AND state='waiting'", (job,)
+        )
         agent = agent or old["agent"]
         if agent not in self.ledger.org.agents:
             raise ValueError("未登録の担当者です。")
