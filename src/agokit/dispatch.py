@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
@@ -176,6 +177,7 @@ async def ask(
     command_id=None,
     route=None,
     route_role=None,
+    bridge=None,
 ):
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
@@ -206,6 +208,11 @@ async def ask(
                 route=route,
             )
             bind(ledger, job)
+            if bridge:
+                from .jobs import JobManager
+
+                request = JobManager(ledger).attempt(job, 1)["request_id"]
+                task = bridge.prompt(target.name, request, task)
         client = ActivityClient(org, session, job)
         client.check = check
         client.route = route
@@ -215,10 +222,16 @@ async def ask(
         if handoff:
             task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
         state, reason = "unknown", "interrupted"
+        management = None
+        deadline = datetime.now(UTC) + timedelta(seconds=timeout)
         try:
             with codex_notifications():
                 async with asyncio.timeout(timeout):
                     reason = await turn(client, target, workspace, task)
+                    if reason == "end_turn" and bridge:
+                        management = await bridge.handle(
+                            org, client, target, "".join(client.chunks), deadline
+                        )
             state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
         except wsl.WslError:
             state, reason = "failed", "wsl_workspace"
@@ -254,4 +267,5 @@ async def ask(
             "state": row["state"],
             "stop_reason": reason,
             "response": "".join(client.chunks),
+            **({"management": management} if management is not None else {}),
         }

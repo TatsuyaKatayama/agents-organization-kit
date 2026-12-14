@@ -217,6 +217,14 @@ class StatusManager:
         ):
             if job in visible:
                 visible[job]["reasons"].append(reason)
+        if self.ledger.version >= 12:
+            for (
+                item
+            ) in self.ledger.rows("""SELECT w.job,w.reason,w.target,o.resolver,o.owner FROM waits w
+                JOIN wait_owners o ON o.wait_id=w.id JOIN jobs j ON j.id=w.job AND w.attempt=j.current_attempt
+                WHERE w.resolved_at IS NULL"""):
+                if item["job"] in visible and item["resolver"] in visible:
+                    visible[item["job"]].setdefault("resolvers", []).append(item)
         return {"jobs": list(visible.values()), "cursor": self._cursor(position)}
 
     def get_events_since(self, cursor, *, limit=200):

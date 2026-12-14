@@ -166,6 +166,20 @@ class RuntimeManager(DeploymentManager):
             ),
         )
 
+    def handoff(self, request, owner, actor, evidence):
+        row = self.db.execute("SELECT * FROM external_work WHERE request=?", (request,)).fetchone()
+        if (
+            not row
+            or row["state"] in ("finished", "stopped")
+            or not evidence.strip()
+            or owner not in self.ledger.org.agents
+        ):
+            raise ValueError("外部処理・引継ぎ責任者・根拠を確認してください。")
+        require(self.check, actor, "handoff_external", (request, row["job"], row["attempt"], owner))
+        self.db.execute(
+            "INSERT INTO handoffs VALUES(NULL,?,?,?,?,?)", (request, owner, actor, evidence, now())
+        )
+
     def observe(self, request, actor, state, evidence, *, manual=False, manifest=None):
         row = self.db.execute("SELECT * FROM external_work WHERE request=?", (request,)).fetchone()
         if not row or not actor or not evidence.strip():

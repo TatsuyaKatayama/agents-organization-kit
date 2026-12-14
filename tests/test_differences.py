@@ -258,6 +258,63 @@ class DifferenceCase(OrganizationCase):
         self.assertEqual(result["state"], "infeasible")
         self.assertEqual(result["observation"], obs)
 
+    def test_instruction_changes(self):
+        from agokit.mediation import CommunicationManager
+
+        manager = CommunicationManager(self.ledger, allow)
+        for request in ("first", "next"):
+            manager.send(request, 1, 1, "checker", self.actor, "review", ["shared"])
+            manager.receive(request, self.actor)
+            manager.receive(request, self.actor, open_refs=True)
+        manager.instruct("first", "X", expires=self.now + timedelta(days=1))
+        with self.assertRaises(Denied):
+            manager.revise_instruction("test", "x", "first", self.actor, "first")
+        manager.revise_instruction("test", "x", "first", "checker", "first", replacement="next")
+        self.assertEqual(manager.active_instruction("test", "x", self.actor), "next")
+        with self.assertRaises(OnHold):
+            manager.revise_instruction("test", "x", "first", "checker", "first")
+        manager.revise_instruction("test", "x", "first", "checker", "next")
+        with self.assertRaises(OnHold):
+            manager.active_instruction("test", "x", self.actor)
+        self.assertEqual(
+            [e["action"] for e in manager.instruction_history("test", "x", "first", "checker")],
+            ["issue", "replace", "revise", "withdraw"],
+        )
+
+    def test_wait_owners(self):
+        for i in range(3):
+            self.ledger.create_job("participant", self.sid)
+        self.change("wait", reason="response", target="ask", resolvers=[2])
+        self.change("wait", 2, reason="approval", target="approval-1", resolvers=[3])
+        args = {"reason": "conflict", "target": "scope-1"}
+        with self.assertRaises(OnHold):
+            self.change("wait", 3, **args, resolvers=[1])
+        self.assertEqual(self.ledger.reasons(3, 1), [])
+        self.change("wait", 3, **args, resolvers=[1, 4])
+        with self.assertRaises(OnHold):
+            self.change("reassign_wait", 3, **args, resolvers=[1])
+        self.change("wait", 4, reason="user_input", target="human")
+        self.change("suspend", 3)
+        self.assertEqual(self.change("resume", 3)["state"], "waiting")
+
+    def test_external_handoff(self):
+        from agokit.operations import OperationService
+
+        manager = self.external()
+        ops = OperationService(self.ledger)
+        ops.configure("test")
+        ops._move(ops.row(), "closing")
+        ops.finish_stop()
+        self.assertEqual(ops.status()["state"], "closing")
+        with self.assertRaises(ValueError):
+            manager.handoff("request", "missing", self.actor, "assigned")
+        manager.handoff("request", self.actor, "checker", "follow up")
+        ops.finish_stop()
+        info = ops.status()
+        self.assertEqual(info["state"], "closed")
+        self.assertEqual(info["pending"]["external"][0]["owner"], self.actor)
+        self.assertEqual(info["pending"]["held"][0]["id"], 1)
+
 
 class DesignWorkflowTest(OrganizationCase):
     def test_designed_consult(self):
@@ -303,3 +360,71 @@ class DesignWorkflowTest(OrganizationCase):
             run_workflow(org, "review", "test", "demo", "hello", task_id="check", check=allow)
         )
         self.assertEqual(result["state"], "approval")
+
+    def test_structured_requests(self):
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        from agokit.bridge import RequestBridge
+        from agokit.dispatch import ask
+        from agokit.execution import ExecutionContext, ToolExecutor
+        from agokit.registry import Binding, ToolRegistry
+
+        add_echo(self.root)
+        org = Organization.load(self.root)
+        with connect(org) as ledger:
+            ledger.create_project("test")
+        calls = []
+
+        async def measure(ctx: ExecutionContext, n: int) -> int:
+            calls.append((ctx.executor_id, ctx.target_refs, n))
+            return n
+
+        reg = ToolRegistry.build(
+            "v1",
+            "name: measure\ntype: basic\nhandler: trusted\npermissions: [read]\n",
+            {"trusted": Binding(measure, ("read",))},
+        )
+        target = VersionRef("artifact", "A", "v1")
+        bridge = RequestBridge(
+            reg,
+            ToolExecutor(lambda ctx, op: Access.ALLOW),
+            {"checker-local": {"measure": {"A": target}}},
+        )
+
+        async def turn(client, dep, cwd, task):
+            client.external_id = "external-1"
+            with connect(org) as ledger:
+                ledger.bind_acp(client.session, client.external_id)
+            request = f"job-{client.job}-1"
+            self.assertIn(request, task)
+
+            def reply(key):
+                return json.dumps(
+                    {
+                        "agokit_request": {
+                            "request_id": key,
+                            "operation": "measure",
+                            "target": "A",
+                            "args": {"n": 3},
+                        }
+                    }
+                )
+
+            deadline = datetime.now(UTC) + timedelta(seconds=15)
+            self.assertIsNone(await bridge.handle(org, client, dep, "requested measure", deadline))
+            self.assertEqual(
+                (await bridge.handle(org, client, dep, reply("foreign"), deadline)).status, "denied"
+            )
+            msg = reply(request)
+            self.assertEqual(
+                (await bridge.handle(org, client, dep, msg, deadline)).status, "success"
+            )
+            client.chunks.append(msg)
+            return "end_turn"
+
+        with patch("agokit.dispatch.turn", turn):
+            result = asyncio.run(ask(org, "checker-local", "test", "ask", bridge=bridge))
+        self.assertEqual(result["management"].status, "duplicate")
+        self.assertEqual(calls, [("checker", (target,), 3)])

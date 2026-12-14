@@ -177,7 +177,9 @@ class Context:
                 self.job, self.execution.attempt_id, create=True
             )
 
-    async def consult(self, role, question, timeout=120, *, source=None, refs=(), check=None):
+    async def consult(
+        self, role, question, timeout=120, *, source=None, refs=(), check=None, bridge=None
+    ):
         current = self._current()
         coordination.allow(current, "consult", self.role, role)
         if role not in self.team.members:
@@ -213,6 +215,7 @@ class Context:
             check=authorize,
             route=self.route,
             route_role=role,
+            bridge=bridge,
         )
 
     async def run(self, name, task, *, role=None, subtask=None):

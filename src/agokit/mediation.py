@@ -227,10 +227,55 @@ class CommunicationManager(WorkflowManager):
         require(self.check, actor, "read", (project, m["answer"]))
         return m["answer"]
 
+    def _event(self, row, action, actor):
+        self.db.execute(
+            """INSERT INTO instruction_events(project,scope,identity,source,action,state,actor,at,expires)
+            VALUES(?,?,?,?,?,?,?,?,?)""",
+            (
+                row["project"],
+                row["scope"],
+                row["identity"],
+                row["source"],
+                action,
+                row["state"],
+                actor,
+                now(),
+                row["expires"],
+            ),
+        )
+
+    def _directives(self, key):
+        return self.ledger.rows(
+            "SELECT * FROM directives WHERE project=? AND scope=? ORDER BY rowid", *key
+        )
+
+    def _state(self, row, state, actor, action, judge=None):
+        self.db.execute(
+            "UPDATE directives SET state=?,judge=? WHERE project=? AND scope=? AND source=?",
+            (state, judge, row["project"], row["scope"], row["source"]),
+        )
+        self._event({**row, "state": state}, action, actor)
+
+    def _expire(self, key):
+        for row in self._directives(key):
+            if row["state"] in ("active", "held") and row["expires"] and row["expires"] <= now():
+                self._state(row, "expired", "core", "expire")
+
+    def instruction_history(self, project, target, identity, actor):
+        key = (project, _scope(target), identity)
+        require(self.check, actor, "instruction_history", key)
+        return self.ledger.rows(
+            """SELECT * FROM instruction_events
+            WHERE project=? AND scope=? AND identity=? ORDER BY id""",
+            *key,
+        )
+
     def active_instruction(self, project, target, actor):
         key = (project, _scope(target))
         row = self.db.execute(
-            "SELECT source FROM directives WHERE project=? AND scope=? AND state='active'", key
+            """SELECT source FROM directives WHERE project=? AND scope=? AND state='active'
+              AND (expires IS NULL OR expires>?)""",
+            (*key, now()),
         ).fetchone()
         if not row:
             raise OnHold("有効な指示がありません。")
@@ -240,37 +285,94 @@ class CommunicationManager(WorkflowManager):
             raise OnHold("指示の宛先が異なります。")
         return row[0]
 
-    def instruct(self, request, target):
+    def instruct(self, request, target, *, expires=None):
+        from .permissions import expiry
+
         m, project = self._message(request)
         key = (project, _scope(target))
         require(self.check, m["sender"], "instruct", (*key, request))
         if not m["opened"]:
             raise ValueError("指示は閲覧後に登録してください。")
-        if self.db.execute(
-            "SELECT 1 FROM directives WHERE project=? AND scope=? AND source=?", (*key, request)
-        ).fetchone():
-            return
-        conflict = self.db.execute(
-            "UPDATE directives SET state='held' WHERE project=? AND scope=? AND state!='rejected'",
-            key,
-        ).rowcount
-        self.db.execute(
-            "INSERT INTO directives VALUES (?,?,?,?,NULL)",
-            (*key, request, "held" if conflict else "active"),
+        end = expiry(expires)
+        self._expire(key)
+        rows = self._directives(key)
+        for row in rows:
+            if row["source"] == request:
+                if row["expires"] != end:
+                    raise ValueError("指示の内容が異なります。")
+                return row["identity"]
+        conflict = False
+        for row in rows:
+            if row["state"] in ("active", "held"):
+                conflict = True
+                if row["state"] == "active":
+                    self._state(row, "held", m["sender"], "conflict")
+        self._issue(
+            key, request, request, m["sender"], "held" if conflict else "active", end, "issue"
         )
+        return request
+
+    def _issue(self, key, identity, source, actor, state, end, action):
+        self.db.execute(
+            """INSERT INTO directives(project,scope,identity,source,state,expires)
+            VALUES (?,?,?,?,?,?)""",
+            (*key, identity, source, state, end),
+        )
+        self._event(self._directives(key)[-1], action, actor)
+
+    def revise_instruction(
+        self, project, target, identity, actor, expected, *, replacement=None, expires=None
+    ):
+        """A missing replacement explicitly withdraws the current revision."""
+        from .permissions import expiry
+
+        key = (project, _scope(target))
+        self._expire(key)
+        rows = self._directives(key)
+        old = next(
+            (
+                r
+                for r in rows
+                if r["identity"] == identity
+                and r["source"] == expected
+                and r["state"] in ("held", "active")
+            ),
+            None,
+        )
+        if not old:
+            raise OnHold("指示が失効、撤回または変更されています。")
+        original = self.db.execute(
+            "SELECT sender,recipient FROM messages WHERE id=?", (expected,)
+        ).fetchone()
+        if actor != original["sender"]:
+            raise Denied("元の発行者と異なります。")
+        require(self.check, actor, "instruct", (*key, expected))
+        if replacement is None:
+            self._state(old, "withdrawn", actor, "withdraw")
+            return
+        m, project_id = self._message(replacement)
+        if (
+            project_id != project
+            or (m["sender"], m["recipient"]) != tuple(original)
+            or not m["opened"]
+            or any(r["source"] == replacement for r in rows)
+        ):
+            raise ValueError("変更依頼の案件、発行者、宛先、閲覧状態を確認してください。")
+        require(self.check, actor, "instruct", (*key, replacement))
+        end = expiry(expires) if expires else old["expires"]
+        self._state(old, "superseded", actor, "replace")
+        self._issue(key, identity, replacement, actor, old["state"], end, "revise")
 
     def arbitrate(self, request, target, judge):
         m, project = self._message(request)
         key = (project, _scope(target))
         require(self.check, judge, "arbitrate", (*key, request))
         require(self.check, m["sender"], "instruct", (*key, request))
-        if not self.db.execute(
-            "SELECT 1 FROM directives WHERE project=? AND scope=? AND source=? AND state='held'",
-            (*key, request),
-        ).fetchone():
+        self._expire(key)
+        held = [r for r in self._directives(key) if r["state"] == "held"]
+        if not any(r["source"] == request for r in held):
             raise ValueError("未裁定の指示を指定してください。")
-        self.db.execute(
-            """UPDATE directives SET state=CASE WHEN source=? THEN 'active' ELSE 'rejected' END,
-            judge=? WHERE project=? AND scope=? AND state='held'""",
-            (request, judge, *key),
-        )
+        for row in held:
+            self._state(
+                row, "active" if row["source"] == request else "rejected", judge, "arbitrate", judge
+            )
