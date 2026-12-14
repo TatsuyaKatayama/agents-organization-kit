@@ -320,9 +320,16 @@ class Ledger:
             job, session, kind, state, note, artifact, actor=actor, cause=cause
         )
 
-    def create_job(self, title, session, parent=None, *, refs=(), workflow=False):
+    def create_job(self, title, session, parent=None, *, refs=(), workflow=False, tasks=()):
         from .history import VersionManager
 
+        if tasks:
+            from .planning import OrganizationManager
+
+            manager = OrganizationManager(self, None)
+            tasks = tuple(tasks)
+            if any(not manager.confirmation(ref) for ref in tasks):
+                raise ValueError("未確認の業務タスクがあります。")
         active = self._active(session)
         project = active["project"]
         if not title.strip():
@@ -348,6 +355,8 @@ class Ledger:
         if not workflow:
             VersionManager(self).capture_snapshot(job, 1, refs)
         self.db.execute("INSERT INTO job_sessions(job,session) VALUES (?,?)", (job, session))
+        for ref in tasks:
+            manager.link(ref, "used", VersionRef("job", str(job), "1"))
         return self._record(job, session, "created", "pending")
 
     def attach(self, job, session):
