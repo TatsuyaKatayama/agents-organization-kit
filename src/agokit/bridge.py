@@ -30,7 +30,20 @@ class RequestBridge:
     def prompt(self, deployment, request, task):
         if deployment not in self.grants:
             raise ValueError("管理要求に未対応の配置です。")
-        return f"{task}\n管理要求を返す場合は request_id={request} の agokit_request JSON のみを返してください。"
+        choices = {op: sorted(targets) for op, targets in self.grants[deployment].items()}
+        example = {
+            "agokit_request": {
+                "request_id": request,
+                "operation": "<操作>",
+                "target": "<対象>",
+                "args": {},
+            }
+        }
+        return (
+            f"{task}\n管理要求を返す場合に限り、次の形式のJSONだけを返してください。"
+            f"\n{json.dumps(example, ensure_ascii=False)}"
+            f"\n許可された操作と対象 {json.dumps(choices, ensure_ascii=False)}"
+        )
 
     async def handle(self, org, client, target, reply, deadline):
         from .registry import ToolResult
@@ -69,6 +82,8 @@ class RequestBridge:
                 (request, client.session),
             ).fetchone()
             if prior:
+                if prior[1] == "unknown":
+                    return ToolResult("unknown", error="unresolved")
                 return ToolResult("duplicate" if prior[0] == digest else "denied", error=prior[1])
             job = ledger._job(client.job)
             jobs = JobManager(ledger)

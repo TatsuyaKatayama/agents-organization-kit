@@ -127,7 +127,11 @@ class PermissionManager:
         if rule["rule"] != "single" or to not in rule["delegates"] or rule.get("grant"):
             raise ValueError("この決裁権の委譲は許可されていません。")
         org = Organization.load(self.db.org.root)
-        team = Team.load(org, self.db.workflow_owner(job)["team"])
+        from .workflows import project_team
+
+        team = project_team(
+            self.db, Team.load(org, self.db.workflow_owner(job)["team"]), row["project"]
+        )
         if (
             to not in team.coordination.get("decision", {}).get("delegates", [])
             or team.agent(org, to) != rule["delegates"][to]

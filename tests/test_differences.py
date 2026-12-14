@@ -99,6 +99,8 @@ class DifferenceCase(OrganizationCase):
         self.ledger.update_job(2, self.sid, "running")
         self.assertEqual(self.change("cancel")["state"], "unknown")
         self.assertTrue(self.jobs.attempt(2, 1)["stop_requested"])
+        row = self.ledger.end_acp(2, self.sid, "end_turn", "approval")
+        self.assertEqual(row["state"], "unknown")
 
     def test_constraints_only(self):
         m = GoalManager(self.ledger, allow)
@@ -315,6 +317,33 @@ class DifferenceCase(OrganizationCase):
         self.assertEqual(info["pending"]["external"][0]["owner"], self.actor)
         self.assertEqual(info["pending"]["held"][0]["id"], 1)
 
+    def test_approver_and_independence(self):
+        from dataclasses import replace
+
+        from agokit.designs import ProjectRoute
+        from agokit.requirements import RequirementManager
+        from agokit.workflows import Team
+
+        self.design()
+        self.orgm.adopt("test", "base", "1", "user", "choose")
+        self.orgm.assign(
+            "test", self.task, "reviewer", "checker", self.now, self.now + timedelta(days=1)
+        )
+        RequirementManager(self.ledger, allow).publish(
+            "organization", self.org.name, "1", {"independent": True}, "user", "review"
+        )
+        route = ProjectRoute.current(self.ledger, "test", "C1", allow)
+        team = Team.load(self.org, "demo")
+        route.verify_approver(self.ledger, team)
+        with self.assertRaises(OnHold):
+            route.verify_approver(self.ledger, replace(team, approver="reviewer"))
+        self.db.execute(
+            "INSERT INTO artifacts(id,project,job,attempt,author) VALUES(1,'test',1,1,'checker')"
+        )
+        for ids in [(), (1,)]:
+            with self.assertRaisesRegex(OnHold, "独立性"):
+                replace(route, artifacts=ids).resolve(self.ledger, "reviewer", "checker-local")
+
 
 class DesignWorkflowTest(OrganizationCase):
     def test_designed_consult(self):
@@ -428,3 +457,27 @@ class DesignWorkflowTest(OrganizationCase):
             result = asyncio.run(ask(org, "checker-local", "test", "ask", bridge=bridge))
         self.assertEqual(result["management"].status, "duplicate")
         self.assertEqual(calls, [("checker", (target,), 3)])
+
+    def test_instruction_migration(self):
+        import sqlite3
+        from contextlib import closing
+        from unittest.mock import patch
+
+        from agokit import migration
+        from agokit.ledger import SCHEMA
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            with patch.object(migration, "VERSION", 10):
+                migration.initialize(db, SCHEMA)
+            db.execute("INSERT INTO projects VALUES('test','time')")
+            db.execute("INSERT INTO messages(id,sender,sent) VALUES('old','checker','time')")
+            db.execute("INSERT INTO directives VALUES('test','scope','old','active',NULL)")
+            migration.initialize(db, SCHEMA)
+            migration.initialize(db, SCHEMA)
+            self.assertEqual(
+                db.execute("SELECT identity,state FROM directives").fetchall(), [("old", "active")]
+            )
+            self.assertEqual(
+                db.execute("SELECT identity,action,state,actor FROM instruction_events").fetchall(),
+                [("old", "migration", "active", "checker")],
+            )
