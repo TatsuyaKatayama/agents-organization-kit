@@ -27,6 +27,16 @@ class DeploymentManager:
 
         verify_releases(self.ledger, target)
         last = self.latest(target.name)
+        if self.ledger.org.home:
+            selected = self.db.execute(
+                "SELECT * FROM managed_targets WHERE name=?", (target.name,)
+            ).fetchone()
+            if (
+                not selected
+                or selected["config"] != self.ledger.org.root.name
+                or selected["revision"] != target.summary()["revision"]
+            ):
+                raise OnHold("この構成の配置試験と適用が必要です。")
         if not last and not target.remote:
             return 0
         revision = target.summary()["revision"]
@@ -45,6 +55,10 @@ class DeploymentManager:
         target = Deployment.load(self.ledger.org, name)
         if target.remote:
             hosts.inspect(target.remote)
+        return self._activate_checked(target, revision, expected, actor, evidence, restore=restore)
+
+    def _activate_checked(self, target, revision, expected, actor, evidence, *, restore=None):
+        name = target.name
         last = self.latest(name)
         if (
             not evidence.strip()
