@@ -5,6 +5,7 @@ import json
 from dataclasses import astuple
 from datetime import UTC
 
+from .designs import DesignStore
 from .execution import OnHold, TaskRef, VersionRef
 from .ledger import now
 from .mediation import require
@@ -24,7 +25,7 @@ def _time(value):
     return value.astimezone(UTC).isoformat()
 
 
-class OrganizationManager:
+class OrganizationManager(DesignStore):
     def __init__(self, ledger, check):
         self.ledger = ledger
         self.db = ledger.db

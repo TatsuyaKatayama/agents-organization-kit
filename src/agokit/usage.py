@@ -21,7 +21,9 @@ def source_info(db, source):
     return row
 
 
-def begin(db, deployment, project, task, parent, source, handoff, *, check=None, refs=()):
+def begin(
+    db, deployment, project, task, parent, source, handoff, *, check=None, refs=(), route=None
+):
     generation = DeploymentManager(db).current(deployment)
     manager = SessionManager(db, check)
     refs = tuple(refs)
@@ -72,7 +74,11 @@ def begin(db, deployment, project, task, parent, source, handoff, *, check=None,
                 (project, source, hashlib.sha256(handoff.encode()).hexdigest(), refs),
             )
     session, job = db.begin_acp(
-        project, deployment, "ACP" if refs or (source is not None and protected) else task, parent
+        project,
+        deployment,
+        "ACP" if refs or (source is not None and protected) else task,
+        parent,
+        route=route,
     )
     db.db.execute("UPDATE acp_runs SET generation=? WHERE session=?", (generation, session))
     mode = "restore" if external else "handoff" if handoff else "new"

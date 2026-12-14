@@ -54,6 +54,7 @@ class ActivityClient:
         self.mode = "new"
         self.restore_id = None
         self.check = None
+        self.route = None
 
     async def auth_status_update(self, state, **kwargs):
         self.record("auth_status_update")
@@ -103,6 +104,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             raise ValueError("ACP のバージョンが一致しません。")
         with connect(client.org) as ledger:
             usage.verify_turn(ledger, client.session, deployment, client.check)
+            if client.route:
+                client.route.verify(ledger, client.route_role, deployment)
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
@@ -125,6 +128,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             prompt = deployment.prompt(task)
         with connect(client.org) as ledger:
             usage.verify_turn(ledger, client.session, deployment, client.check)
+            if client.route:
+                client.route.verify(ledger, client.route_role, deployment)
             ledger.bind_acp(client.session, client.external_id)
         result = await conn.prompt(
             session_id=client.external_id, prompt=[TextContentBlock(text=prompt)]
@@ -169,6 +174,8 @@ async def ask(
     check=None,
     refs=(),
     command_id=None,
+    route=None,
+    route_role=None,
 ):
     if timeout < 1:
         raise ValueError("タイムアウトは1秒以上で指定してください。")
@@ -181,12 +188,28 @@ async def ask(
         require_environment(org, target)
         workspace = org.workspace(project)
         with connect(org) as ledger:
+            from .designs import require_route
+
+            require_route(ledger, project, route)
+            if route:
+                route.verify(ledger, route_role, target)
             session, job, external, mode = usage.begin(
-                ledger, target, project, task, parent, source, handoff, check=check, refs=refs
+                ledger,
+                target,
+                project,
+                task,
+                parent,
+                source,
+                handoff,
+                check=check,
+                refs=refs,
+                route=route,
             )
             bind(ledger, job)
         client = ActivityClient(org, session, job)
         client.check = check
+        client.route = route
+        client.route_role = route_role
         client.restore_id = external
         client.mode = mode
         if handoff:
