@@ -33,6 +33,9 @@ class PermissionManager:
         if (
             row["state"] == "unknown"
             or self.db.db.execute(
+                "SELECT 1 FROM invocations WHERE job=? AND state='unknown'", (job,)
+            ).fetchone()
+            or self.db.db.execute(
                 """SELECT 1 FROM approvals a JOIN approval_uses u ON u.approval=a.id
                WHERE a.job=? AND u.state='unknown'""",
                 (job,),

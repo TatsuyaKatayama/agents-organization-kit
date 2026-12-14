@@ -34,6 +34,10 @@ class JobManager:
     def _unconfirmed(self, job):
         return (
             self.db.execute(
+                "SELECT 1 FROM invocations WHERE job=? AND state='unknown'", (job,)
+            ).fetchone()
+            is not None
+            or self.db.execute(
                 """SELECT 1 FROM approval_uses u JOIN approvals a ON a.id=u.approval
                WHERE a.job=? AND u.state='unknown'""",
                 (job,),

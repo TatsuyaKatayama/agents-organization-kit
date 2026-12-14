@@ -189,6 +189,22 @@ class ToolExecutor:
         if result is not Access.ALLOW:
             raise ValueError(reason or f"{operation} は許可されていません。")
 
+    async def invoke(self, registry, ctx, args, *, org=None, token=None, available=lambda: True):
+        from .registry import invoke
+
+        return await invoke(
+            self, registry, ctx, args, org=org, token=token, available=available, internal=False
+        )
+
+    async def invoke_internal(
+        self, registry, ctx, args, *, org=None, token=None, available=lambda: True
+    ):
+        from .registry import invoke
+
+        return await invoke(
+            self, registry, ctx, args, org=org, token=token, available=available, internal=True
+        )
+
     def _deadline(self, timeout: timedelta | None) -> datetime:
         # Legacy Python workflows have no overall time limit.
         return datetime.max.replace(tzinfo=UTC) if timeout is None else self._clock() + timeout
