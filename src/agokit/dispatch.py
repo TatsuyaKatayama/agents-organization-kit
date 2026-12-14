@@ -84,7 +84,11 @@ class ActivityClient:
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):
     argv, agent_cwd = deployment.command, str(cwd)
-    if wsl.distribution(argv):
+    if deployment.remote:
+        from .hosts import launch
+
+        argv, agent_cwd = await asyncio.to_thread(launch, deployment.remote, argv, cwd.name)
+    elif wsl.distribution(argv):
         argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
     async with spawn_agent_process(
         client,
@@ -117,6 +121,13 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
         with connect(client.org) as ledger:
+            from .runtime import DeploymentManager
+
+            generation = ledger.db.execute(
+                "SELECT generation FROM acp_runs WHERE session=?", (client.session,)
+            ).fetchone()[0]
+            if DeploymentManager(ledger).current(deployment) != generation:
+                raise ValueError("送信前に配置が変更されました。")
             ledger.bind_acp(client.session, client.external_id)
         result = await conn.prompt(
             session_id=client.external_id, prompt=[TextContentBlock(text=prompt)]

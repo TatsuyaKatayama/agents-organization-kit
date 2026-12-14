@@ -38,6 +38,11 @@ class JobManager:
             ).fetchone()
             is not None
             or self.db.execute(
+                "SELECT 1 FROM external_work WHERE job=? AND state NOT IN ('stopped','finished')",
+                (job,),
+            ).fetchone()
+            is not None
+            or self.db.execute(
                 """SELECT 1 FROM approval_uses u JOIN approvals a ON a.id=u.approval
                WHERE a.job=? AND u.state='unknown'""",
                 (job,),
@@ -260,6 +265,15 @@ class JobManager:
             )
             return "waiting" if required else state
         if action == "resolve":
+            if (
+                reason == "dependency"
+                and str(target).startswith("transfer:")
+                and self.db.execute(
+                    "SELECT 1 FROM external_work WHERE request=? AND transfer='waiting'",
+                    (target[9:],),
+                ).fetchone()
+            ):
+                raise OnHold("転送結果を照合してください。")
             if (
                 reason == "resource"
                 and self.db.execute(

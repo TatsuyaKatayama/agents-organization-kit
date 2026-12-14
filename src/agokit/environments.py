@@ -76,6 +76,14 @@ def check_deployment(org, deployment, probe=False):
     target = Deployment.load(org, deployment, resolve=False)
     result = target.summary()
     result["ok"] = True
+    if target.remote:
+        result["connection"] = "unknown"
+        if probe:
+            from .hosts import inspect
+
+            inspect(target.remote)
+            result["settings_checked"] = True
+        return result
     if target.environment:
         report = inspect_environment(org, target.environment, probe)
         result.update(checks=report, ok=report["ok"])
