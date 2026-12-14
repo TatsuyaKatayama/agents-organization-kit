@@ -74,9 +74,14 @@ class Organization:
     name: str
     secretary: str
     agents: dict[str, list[str]]
+    home: Path | None = None
+
+    @property
+    def base(self):
+        return self.home or self.root
 
     @classmethod
-    def load(cls, path: Path):
+    def load(cls, path: Path, *, draft=False):
         start = path.resolve()
         for root in (start, *start.parents):
             config = root / "organization.yaml"
@@ -87,6 +92,14 @@ class Organization:
                 "組織が見つかりません。組織内で実行するか agokit init で作成してください。"
             )
 
+        home = None
+        if not draft:
+            from .configuration import active_root
+
+            active = active_root(root)
+            if active:
+                home, root = root, active
+                config = root / "organization.yaml"
         data = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
         if (
             not isinstance(data, dict)
@@ -118,10 +131,10 @@ class Organization:
             agents[agent.stem] = skills
         if secretary not in agents:
             raise ValueError(f"秘書の定義 agents/{secretary}.md が見つかりません。")
-        return cls(root, data["name"], secretary, agents)
+        return cls(root, data["name"], secretary, agents, home)
 
     def workspace(self, project: str) -> Path:
-        path = self.root / "workspaces" / validate_id(project, project=True)
+        path = self.base / "workspaces" / validate_id(project, project=True)
         if path.resolve() != path:
             raise ValueError("ワークスペースのリンク先が標準の作業場所と異なります。")
         return path

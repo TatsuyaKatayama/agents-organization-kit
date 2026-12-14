@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from test_cli import OrganizationCase
 
+from agokit.configuration import snapshot
 from agokit.ledger import connect, now
 from agokit.operations import OperationService, control
 from agokit.organization import Organization
@@ -14,7 +15,8 @@ class OperationsTest(OrganizationCase):
 
     def enable(self):
         with connect(self.org) as db:
-            OperationService(db).configure("test")
+            self.org = snapshot(self.org)[0]
+            OperationService(db).configure(self.org.root.name)
 
     def test_legacy(self):
         self.assertNotIn("generation", self.run_cli("status"))

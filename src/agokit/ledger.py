@@ -97,7 +97,7 @@ def now():
 
 @contextmanager
 def connect(org: Organization):
-    folder = org.root / ".agokit"
+    folder = org.base / ".agokit"
     folder.mkdir(exist_ok=True)
     with closing(sqlite3.connect(folder / "management.db")) as db:
         db.row_factory = sqlite3.Row
@@ -110,7 +110,7 @@ def connect(org: Organization):
 
 @contextmanager
 def read_only(org: Organization):
-    path = org.root / ".agokit" / "management.db"
+    path = org.base / ".agokit" / "management.db"
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
@@ -129,7 +129,7 @@ class Ledger:
     def status(self):
         return {
             "organization": self.org.name,
-            "root": str(self.org.root),
+            "root": str(self.org.base),
             "secretary": self.org.secretary,
             "agents": self.org.agents,
             "projects": len(self.projects()),

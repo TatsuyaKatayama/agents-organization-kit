@@ -1,0 +1,99 @@
+"""Explicit ACP tests for a single staged deployment. Never use a production session."""
+
+import asyncio
+import hashlib
+import re
+import shlex
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+from acp import PROTOCOL_VERSION, spawn_agent_process
+from acp.schema import TextContentBlock
+
+from . import hosts, wsl
+from .dispatch import ActivityClient, codex_notifications
+from .planning import fingerprint
+
+ANSWER = "AGOKIT_OK"
+
+
+class ProbeClient(ActivityClient):
+    def record(self, kind):
+        self.previous = kind
+
+
+def executable_hash(target):
+    argv = target.command
+    if target.remote:
+        ssh, _ = hosts.launch(target.remote, argv, "probe")
+        ssh[-1] = "sha256sum -- " + shlex.quote(argv[0])
+        try:
+            result = subprocess.run(
+                ssh, capture_output=True, text=True, timeout=15, check=True
+            ).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError("接続先で実行ファイルを確認できません。") from exc
+    elif wsl.distribution(argv):
+        result = wsl._query(argv, "/usr/bin/sha256sum", "--", argv[4])
+    else:
+        # Also bind scripts passed to an interpreter by absolute path.
+        digests = []
+        for arg in argv:
+            path = Path(arg)
+            if path.is_absolute() and path.is_file():
+                with path.open("rb") as stream:
+                    digests.append(hashlib.file_digest(stream, "sha256").hexdigest())
+        if not digests:
+            raise ValueError("実行ファイルを確認できません。")
+        return fingerprint(digests)
+    if not re.match(r"^[a-f0-9]{64} ", result):
+        raise ValueError("実行ファイルのハッシュを確認できません。")
+    return result[:64]
+
+
+def launch_test(target, folder):
+    argv = target.command
+    if target.remote:
+        argv, cwd = hosts.launch(target.remote, argv, "agokit-test-" + uuid4().hex)
+        # Create only a fresh, private directory beneath the physical registered root.
+        root = shlex.quote(target.remote["root"])
+        argv[-1] = (
+            f'umask 077 && cd -P {root} && test "$(pwd -P)" = {root} && mkdir {shlex.quote(cwd)} && '
+            + argv[-1]
+        )
+        return argv, cwd
+    if wsl.distribution(argv):
+        return wsl.launch(argv, folder)
+    return argv, str(folder)
+
+
+async def probe(target, mode, mark_prompt):
+    client = ProbeClient(None, None, None)
+    with TemporaryDirectory(prefix="agokit-test-") as directory, codex_notifications():
+        cwd = Path(directory).resolve()
+        argv, remote = await asyncio.to_thread(launch_test, target, cwd)
+        async with (
+            asyncio.timeout(60),
+            spawn_agent_process(
+                client,
+                *argv,
+                cwd=cwd,
+                use_unstable_protocol=True,
+                transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4194304},
+            ) as (conn, _),
+        ):
+            info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
+            if info.protocol_version != PROTOCOL_VERSION:
+                raise ValueError("ACP バージョン不一致")
+            session = await conn.new_session(cwd=remote, mcp_servers=[])
+            client.external_id = session.session_id
+            if mode == "connect":
+                return True
+            mark_prompt()
+            response = await conn.prompt(
+                session_id=session.session_id,
+                prompt=[TextContentBlock(text=f"Reply with only {ANSWER}")],
+            )
+            return response.stop_reason == "end_turn" and "".join(client.chunks).strip() == ANSWER

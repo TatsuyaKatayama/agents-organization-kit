@@ -20,7 +20,7 @@ def parser():
     cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
     cli.add_argument("--json", action="store_true", help="JSON で出力")
     commands = cli.add_subparsers(required=True)
-    from . import authoring, environments, operations
+    from . import authoring, environments, operations, setup
 
     operations.register(commands)
 
@@ -73,6 +73,7 @@ def parser():
     restore.set_defaults(action="package_restore")
 
     targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
+    setup.register(commands, targets)
     verify = targets.add_parser("check", help="配置と必要ツールの確認")
     verify.add_argument("deployment")
     verify.add_argument("--probe", action="store_true")
@@ -219,11 +220,21 @@ def run(args):
             return result
 
     action = args.pop("action")
+    if action == "setup":
+        from .setup import prepare
+
+        return prepare(**args)
     if action == "package_show":
         from .packages import unpack
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "deployment_test":
+        from .setup import SetupService
+
+        return SetupService(org).test(
+            args["candidate"], args["deployment"], args["mode"], args["test_id"]
+        )
     if action in ("start", "stop"):
         from .operations import control
 
@@ -347,7 +358,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = vars(parser().parse_args(argv))
-    is_test = args.get("action") in ("quality_run", "quality_check", "extension")
+    is_test = args.get("action") in ("quality_run", "quality_check", "extension", "deployment_test")
     as_json = args.pop("json")
     try:
         result = run(args)

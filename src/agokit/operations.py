@@ -28,7 +28,7 @@ class OperationService:
             )
         elif row["state"] != "closed" or row["organization"] != self.ledger.org.name:
             raise OnHold("構成変更の前に同じ組織の受付を終了してください。")
-        elif row["config"] != config:
+        else:
             self.db.execute(
                 "UPDATE operation_state SET config=?,revision=revision+1,actor='user',at=? WHERE id=1",
                 (config, now()),
