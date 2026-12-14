@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 6
+VERSION = 7
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,15 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    7: """
+CREATE TABLE review_schedule (id INTEGER PRIMARY KEY,project TEXT NOT NULL REFERENCES projects,scope TEXT NOT NULL,subjects TEXT NOT NULL,owner TEXT NOT NULL,trigger TEXT NOT NULL,start TEXT NOT NULL,end TEXT NOT NULL,due TEXT NOT NULL,UNIQUE(project,scope,subjects,trigger,start,end));
+CREATE TABLE findings (id INTEGER PRIMARY KEY,schedule INTEGER REFERENCES review_schedule,kind TEXT,actor TEXT,content TEXT,request TEXT REFERENCES messages,refs TEXT,evidence TEXT,at TEXT);
+CREATE TABLE knowledge (id INTEGER PRIMARY KEY,finding INTEGER REFERENCES findings,author TEXT,content TEXT,conditions TEXT,at TEXT);
+CREATE TABLE improvements (id INTEGER PRIMARY KEY,hypothesis INTEGER REFERENCES findings,candidate INTEGER REFERENCES candidate_reviews(candidate),previous INTEGER REFERENCES improvements,proposer TEXT,owner TEXT,rule TEXT,metric TEXT,baseline TEXT,due TEXT,state TEXT,created TEXT);
+CREATE TABLE change_events (id INTEGER PRIMARY KEY,change_id INTEGER REFERENCES improvements,action TEXT,actor TEXT,rule TEXT,evidence TEXT,at TEXT);
+CREATE TABLE skill_releases (name TEXT PRIMARY KEY,change_id INTEGER UNIQUE REFERENCES improvements);
+CREATE TABLE effects (change_id INTEGER PRIMARY KEY REFERENCES improvements,actor TEXT,after TEXT,factors TEXT,at TEXT);
+""",
     6: """
 ALTER TABLE acp_runs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE deployment_history (name TEXT,generation INTEGER,revision TEXT,actor TEXT,evidence TEXT,at TEXT,PRIMARY KEY(name,generation));

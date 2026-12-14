@@ -23,6 +23,9 @@ class DeploymentManager:
         ).fetchone()
 
     def current(self, target):
+        from .changes import verify_releases
+
+        verify_releases(self.ledger, target)
         last = self.latest(target.name)
         if not last and not target.remote:
             return 0
