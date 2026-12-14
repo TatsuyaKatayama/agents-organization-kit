@@ -233,6 +233,11 @@ async def ask(
                             org, client, target, "".join(client.chunks), deadline
                         )
             state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
+            if management is not None and management.status == "unknown":
+                state = "unknown"
+            if state == "approval" and route:
+                with connect(org) as ledger:
+                    route.verify(ledger, route_role, target)
         except wsl.WslError:
             state, reason = "failed", "wsl_workspace"
             raise

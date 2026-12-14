@@ -225,6 +225,16 @@ class ProjectRoute:
             raise OnHold("設計案に対象タスクがありません。")
         return d
 
+    def verify_approver(self, ledger, team):
+        role = team.approver
+        r = self.design(ledger)["roles"].get(role, {})
+        if (
+            not r.get("approver")
+            or self.task.task_id not in r["tasks"]
+            or r["agent"] != team.agent(ledger.org, role)
+        ):
+            raise OnHold("採用案とチームの決裁担当が一致しません。")
+
     def resolve(self, ledger, role, default):
         from .planning import OrganizationManager
         from .runtime import DeploymentManager

@@ -293,6 +293,8 @@ async def _run_step(ctx, name, task, subtask):
 
         require_route(db, ctx.project, ctx.route)
         pinned = ctx.route.refs(db) if ctx.route else ()
+        if ctx.route:
+            ctx.route.verify_approver(db, ctx.team)
         if ctx.route and ctx.role != "secretary":
             ctx.route.verify(db, ctx.role, Deployment.load(ctx.org, ctx.team.members[ctx.role]))
         job = db.create_job(
@@ -342,6 +344,11 @@ async def _run_step(ctx, name, task, subtask):
         if not isinstance(result, str):
             raise TypeError("ワークフローの戻り値は文字列にしてください。")
         executor.authorize(execution, name)
+        with connect(ctx.org) as db:
+            require_route(db, ctx.project, ctx.route)
+            if ctx.route:
+                ctx.route.verify_approver(db, ctx.team)
+            db.update_job(job, ctx.session, "approval")
     except BaseException as exc:
         with connect(ctx.org) as db:
             state = "unknown" if db.has_open_children(job) else "failed"
@@ -349,8 +356,6 @@ async def _run_step(ctx, name, task, subtask):
         if not isinstance(exc, Exception):
             raise
         raise ValueError(f"ジョブ {job} ({name}) の実行エラー: {exc}") from exc
-    with connect(ctx.org) as db:
-        db.update_job(job, ctx.session, "approval")
     return {"job": job, "state": "approval", "response": result}
 
 

@@ -226,7 +226,7 @@ class Ledger:
 
     def end_acp(self, job, session, reason, state):
         self.db.execute("UPDATE acp_runs SET stop_reason=? WHERE session=?", (reason, session))
-        if self._job(job)["state"] not in FINAL:
+        if self._job(job)["state"] not in (*FINAL, "unknown"):
             self.update_job(job, session, state, note=reason)
         self.close_session(session)
         return self._job(job)
