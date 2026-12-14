@@ -142,6 +142,16 @@ class Context:
     def workspace(self):
         return self.org.workspace(self.project)
 
+    @property
+    def output_workspace(self):
+        from .artifacts import WorkspaceManager
+
+        self._current()
+        with connect(self.org) as ledger:
+            return WorkspaceManager(ledger).resolve_workspace(
+                self.job, self.execution.attempt_id, create=True
+            )
+
     async def consult(self, role, question, timeout=120, *, source=None):
         current = self._current()
         coordination.allow(current, "consult", self.role, role)
