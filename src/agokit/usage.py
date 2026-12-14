@@ -6,11 +6,12 @@ from decimal import Decimal
 
 from .ledger import connect
 from .mediation import SessionManager, require
+from .runtime import DeploymentManager
 
 
 def source_info(db, source):
     row = db.db.execute(
-        """SELECT s.*,a.deployment,a.revision,t.workspace,t.root FROM sessions s
+        """SELECT s.*,a.deployment,a.revision,a.generation,t.workspace,t.root FROM sessions s
            JOIN acp_runs a ON a.session=s.id LEFT JOIN acp_turns t ON t.session=s.id
            WHERE s.id=?""",
         (source,),
@@ -21,6 +22,7 @@ def source_info(db, source):
 
 
 def begin(db, deployment, project, task, parent, source, handoff, *, check=None, refs=()):
+    generation = DeploymentManager(db).current(deployment)
     manager = SessionManager(db, check)
     refs = tuple(refs)
     manager.verify(project, deployment.agent, refs)
@@ -43,6 +45,7 @@ def begin(db, deployment, project, task, parent, source, handoff, *, check=None,
             if (
                 not external
                 or not root
+                or generation != old["generation"]
                 or workspace != old["workspace"]
                 or deployment.summary()["revision"] != old["revision"]
             ):
@@ -71,6 +74,7 @@ def begin(db, deployment, project, task, parent, source, handoff, *, check=None,
     session, job = db.begin_acp(
         project, deployment, "ACP" if refs or (source is not None and protected) else task, parent
     )
+    db.db.execute("UPDATE acp_runs SET generation=? WHERE session=?", (generation, session))
     mode = "restore" if external else "handoff" if handoff else "new"
     db.db.execute(
         "INSERT INTO acp_turns(session,job,source,root,workspace,mode) VALUES (?,?,?,?,?,?)",

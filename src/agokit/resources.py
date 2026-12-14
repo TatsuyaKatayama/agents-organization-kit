@@ -135,6 +135,11 @@ class ResourceManager:
         row = self._get(key)
         if (job, attempt) != (row["job"], row["attempt"]):
             raise ValueError("確保した試行と一致しません。")
+        if self.db.execute(
+            "SELECT 1 FROM external_work WHERE reservation=? AND state NOT IN ('finished','stopped')",
+            (key,),
+        ).fetchone():
+            raise ValueError("外部処理の終了を確認してください。")
         if row["state"] == "released":
             return
         if row["state"] != "held" or stopped is not True or not evidence.strip():

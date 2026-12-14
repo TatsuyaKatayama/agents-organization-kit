@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 5
+VERSION = 6
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,13 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    6: """
+ALTER TABLE acp_runs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE deployment_history (name TEXT,generation INTEGER,revision TEXT,actor TEXT,evidence TEXT,at TEXT,PRIMARY KEY(name,generation));
+CREATE TABLE capability_tests (id INTEGER PRIMARY KEY,name TEXT,generation INTEGER,feature TEXT,model TEXT,series TEXT,passed INTEGER,evidence TEXT,at TEXT,FOREIGN KEY(name,generation) REFERENCES deployment_history);
+CREATE TABLE external_work (request TEXT PRIMARY KEY,job INTEGER,attempt INTEGER,deployment TEXT,generation INTEGER,reservation INTEGER UNIQUE REFERENCES reservations,features TEXT,recovery TEXT,state TEXT,transfer TEXT,manifest TEXT,FOREIGN KEY(job,attempt) REFERENCES attempts,FOREIGN KEY(deployment,generation) REFERENCES deployment_history);
+CREATE TABLE external_observations (id INTEGER PRIMARY KEY,request TEXT REFERENCES external_work,actor TEXT,state TEXT,evidence TEXT,at TEXT);
+""",
     5: """
 CREATE TABLE task_analysis (analysis TEXT,version TEXT,task TEXT,body TEXT,basis TEXT,digest TEXT,inherits TEXT,PRIMARY KEY(analysis,version,task));
 CREATE TABLE task_reviews (id INTEGER PRIMARY KEY,analysis TEXT,version TEXT,task TEXT,reviewer TEXT,evidence TEXT,confirmed INTEGER,at TEXT,FOREIGN KEY(analysis,version,task) REFERENCES task_analysis);

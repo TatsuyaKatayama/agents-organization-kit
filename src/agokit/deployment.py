@@ -1,4 +1,4 @@
-"""Resolve a local deployment without launching its runtime."""
+"""Resolve a deployment without launching its runtime."""
 
 import hashlib
 import json
@@ -104,13 +104,17 @@ class Deployment:
     instructions: str
     skills: dict[str, str]
     environment: dict | None = None
+    remote: dict | None = None
 
     def summary(self):
-        encoded = json.dumps(vars(self), ensure_ascii=False).encode()
+        config = vars(self).copy()
+        if not self.remote:
+            config.pop("remote")
+        encoded = json.dumps(config, ensure_ascii=False).encode()
         return {
             "deployment": self.name,
             "agent": self.agent,
-            "host": "local",
+            "host": self.remote["name"] if self.remote else "local",
             "runtime": self.runtime,
             "protocol": "acp",
             "transport": "stdio",
@@ -130,8 +134,13 @@ class Deployment:
     @classmethod
     def load(cls, org: Organization, name: str, *, resolve=True):
         cfg = definition(org, "deployments", name, {"agent", "host", "runtime"}, {"environment"})
+        remote = None
         if cfg["host"] != "local":
-            raise ValueError("現在のホストは local のみ指定できます。")
+            from .hosts import profile
+
+            remote = {"name": cfg["host"], **profile(org, cfg["host"])}
+            if "environment" in cfg:
+                raise ValueError("LAN 配置ではローカルツール環境を指定できません。")
         agent = validate_id(cfg["agent"])
         if agent not in org.agents:
             raise ValueError(f"未登録のエージェントです: {agent}")
@@ -139,7 +148,17 @@ class Deployment:
         spec = definition(org, "runtimes", runtime, {"protocol", "transport", "command"})
         if (spec["protocol"], spec["transport"]) != ("acp", "stdio"):
             raise ValueError("現在は ACP の stdio 接続のみ利用できます。")
-        cmd = command(spec["command"], resolve)
+        if remote:
+            cmd = spec["command"]
+            if (
+                not isinstance(cmd, list)
+                or not cmd
+                or not all(isinstance(s, str) and s and "\x00" not in s for s in cmd)
+                or not cmd[0].startswith("/")
+            ):
+                raise ValueError("LAN 実行には絶対パスと引数リストが必要です。")
+        else:
+            cmd = command(spec["command"], resolve)
         env = environment(org, cfg["environment"]) if "environment" in cfg else None
         meta, body = read_markdown(org.root / "agents" / f"{agent}.md")
         if not body:
@@ -153,6 +172,7 @@ class Deployment:
             instructions,
             skill_texts(org, agent),
             env,
+            remote,
         )
 
 
