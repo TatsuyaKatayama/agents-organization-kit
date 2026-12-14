@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from test_cli import OrganizationCase
 
@@ -131,3 +131,175 @@ class DifferenceCase(OrganizationCase):
                 OrganizationManager(self.ledger, lambda *_, verdict=access: verdict).confirm(
                     self.task, "checker", "ok"
                 )
+
+    def design(self, name="base", **overrides):
+        from agokit.designs import PARAMETERS
+
+        data = {
+            "situation": "single team",
+            "parameters": {p: {"choice": name, "reason": "review"} for p in PARAMETERS},
+            "roles": {
+                "reviewer": {
+                    "agent": "checker",
+                    "tasks": ["C1"],
+                    "deployment": "checker-local",
+                    "features": ["review"],
+                    "series": "series",
+                },
+                "secretary": {"agent": self.actor, "tasks": ["C1"], "approver": True},
+            },
+            "independent": [["reviewer", "secretary"]],
+        }
+        return self.orgm.save_organization_design(name, "1", "analysis", "1", **(data | overrides))
+
+    def test_comparison_and_adoption(self):
+        self.design()
+        self.design("other")
+        keys = self.orgm.list_organization_designs("analysis", "1")
+        self.assertEqual(len(keys), 2)
+        result = self.orgm.compare_designs(("base", "1"), ("other", "1"))
+        self.assertEqual(len(result["differences"]), 9)
+        self.orgm.adopt("test", "base", "1", "user", "choose")
+        self.assertEqual(self.orgm.adoption_history("test")[0]["name"], "base")
+        issues = self.design(
+            "incomplete",
+            parameters={},
+            roles={"a": {"agent": "checker", "tasks": []}, "b": {"agent": "checker", "tasks": []}},
+            independent=[["a", "b"]],
+        )
+        self.assertEqual(issues["missing_approver"], ["C1"])
+        self.assertEqual(issues["unassigned"], ["C1"])
+        self.assertTrue(issues["conflicts"])
+        with self.assertRaises(OnHold):
+            self.orgm.adopt("test", "incomplete", "1", "user", "invalid")
+
+    def test_project_override_and_expiration(self):
+        from agokit.designs import ProjectRoute
+
+        self.design()
+        self.orgm.adopt("test", "base", "1", "user", "choose")
+        self.orgm.assign(
+            "test", self.task, "reviewer", "checker", self.now, self.now + timedelta(days=1)
+        )
+        self.external()
+        route = ProjectRoute.current(self.ledger, "test", "C1", allow)
+        with self.assertRaises(OnHold):
+            route.resolve(self.ledger, "reviewer", "stale")
+        m = RuntimeManager(self.ledger, allow)
+        m.attest("checker-local", 1, "review", None, "series", True, "evidence")
+        target = route.resolve(self.ledger, "reviewer", "stale")
+        self.assertEqual(target.name, "checker-local")
+        m.attest("checker-local", 1, "review", None, "series", False, "revoked")
+        with self.assertRaises(OnHold):
+            route.verify(self.ledger, "reviewer", target)
+
+    def test_layered_requirements(self):
+        from agokit.requirements import RequirementManager
+
+        m = RequirementManager(self.ledger, allow)
+        m.publish(
+            "organization",
+            self.org.name,
+            "1",
+            {"check": True},
+            "user",
+            "required",
+            exceptions={"check": "director"},
+        )
+        m.publish("project", "test", "1", {"check": False}, "user", "different")
+        with self.assertRaises(OnHold):
+            m.resolve("test", self.task, "work")
+        v = VersionRef("organization", self.org.name, "1")
+        args = (v, "check", "test", self.task, "work")
+        with self.assertRaises(ValueError):
+            m.grant_exception(*args, "checker", "why", self.now + timedelta(days=1))
+        m.grant_exception(*args, "director", "why", self.now + timedelta(days=1))
+        with self.assertRaises(OnHold):
+            m.resolve("test", self.task, "other")
+        rules, pinned = m.resolve("test", self.task, "work")
+        self.assertFalse(rules["check"])
+        m.publish(
+            "project",
+            "test",
+            "2",
+            {"check": True},
+            "user",
+            "change",
+            previous="1",
+            action="reevaluate",
+            affected={"artifact": "A"},
+        )
+        self.assertEqual(m.history("project", "test")[-1]["affected"], {"artifact": "A"})
+        self.assertTrue(m.resolve("test", self.task, "work")[0]["check"])
+        self.assertFalse(m.resolve("test", self.task, "work", pinned=pinned)[0]["check"])
+        m.publish(
+            "organization",
+            self.org.name,
+            "2",
+            {"check": True},
+            "user",
+            "ban",
+            previous="1",
+            action="invalidate",
+            affected={"project": "test"},
+        )
+        with self.assertRaises(OnHold):
+            m.resolve("test", self.task, "work", pinned=pinned)
+
+    def test_result_and_evaluation(self):
+        m = GoalManager(self.ledger, allow)
+        goal = m.plan("test", "a", "b", "period", {"score": ("min", 90)}, [])
+        obs = m.record_result(
+            goal, "a", {"x": {"score": 70}}, {"unit": "pct"}, VersionRef("artifact", "test/a", "1")
+        )
+        with self.assertRaises(ValueError):
+            m.record_evaluation(obs, "a", "self")
+        result = m.record_evaluation(obs, "b", "score below 90")
+        self.assertEqual(result["state"], "infeasible")
+        self.assertEqual(result["observation"], obs)
+
+
+class DesignWorkflowTest(OrganizationCase):
+    def test_designed_consult(self):
+        import asyncio
+
+        from agokit.designs import PARAMETERS
+        from agokit.workflows import run_workflow
+
+        add_echo(self.root)
+        org = Organization.load(self.root)
+        now = datetime.now(UTC)
+        with connect(org) as db:
+            db.create_project("test")
+            p = OrganizationManager(db, allow)
+            task = TaskRef("a", "1", "check")
+            p.analyze(task, "verify", "interview", [])
+            p.confirm(task, "user", "yes")
+            p.save_organization_design(
+                "single",
+                "1",
+                "a",
+                "1",
+                situation="test",
+                parameters={k: {"choice": "a", "reason": "b"} for k in PARAMETERS},
+                roles={
+                    "reviewer": {
+                        "tasks": ["check"],
+                        "agent": "checker",
+                        "deployment": "checker-local",
+                    },
+                    "secretary": {"tasks": ["check"], "agent": org.secretary, "approver": True},
+                },
+            )
+            p.adopt("test", "single", "1", "user", "ok")
+            p.assign("test", task, "reviewer", "checker", now, now + timedelta(days=1))
+            name = "checker-local"
+            RuntimeManager(db, allow).activate(
+                name, Deployment.load(org, name).summary()["revision"], 0, "admin", "qa"
+            )
+        with self.assertRaises(OnHold):
+            asyncio.run(run_workflow(org, "review", "test", "demo", "hello"))
+        result = asyncio.run(
+            run_workflow(org, "review", "test", "demo", "hello", task_id="check", check=allow)
+        )
+        self.assertEqual(result["state"], "approval")

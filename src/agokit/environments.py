@@ -104,14 +104,16 @@ def require_environment(org, target):
         raise ValueError(f"ツール実行環境を確認してください: agokit deployment check {target.name}")
 
 
-def run_tool(org, deployment, tool, project, timeout=120, parent=None):
+def run_tool(
+    org, deployment, tool, project, timeout=120, parent=None, *, route=None, route_role=None
+):
     from .intake import activity
 
     with activity(org, "tool", [deployment, tool, project, parent]):
-        return _run_tool(org, deployment, tool, project, timeout, parent)
+        return _run_tool(org, deployment, tool, project, timeout, parent, route, route_role)
 
 
-def _run_tool(org, deployment, tool, project, timeout, parent):
+def _run_tool(org, deployment, tool, project, timeout, parent, route, route_role):
     from .intake import bind, gate
     from .runtime import DeploymentManager
 
@@ -125,9 +127,20 @@ def _run_tool(org, deployment, tool, project, timeout, parent):
     with connect(org) as db:
         if org.home:
             DeploymentManager(db).current(target)
+        from .designs import require_route
+
+        require_route(db, project, route)
+        if route:
+            route.verify(db, route_role, target)
         session = db.open_session(project, target.agent)["id"]
         ref = VersionRef("deployment", deployment, target.summary()["revision"])
-        job = db.create_job(f"{deployment}: {tool}", session, parent, refs=(ref,))["id"]
+        job = db.create_job(
+            f"{deployment}: {tool}",
+            session,
+            parent,
+            refs=(ref, *route.refs(db)) if route else (ref,),
+            tasks=(route.task,) if route else (),
+        )["id"]
         bind(db, job)
         db.update_job(job, session, "running", note=target.summary()["revision"])
     state, note = "unknown", "interrupted"
@@ -136,9 +149,11 @@ def _run_tool(org, deployment, tool, project, timeout, parent):
             code, text = invoke(spec["probe"], org.root, min(timeout, 10))
             if code or spec.get("expect", "") not in text:
                 raise ValueError(f"{tool} の実行条件を満たしていません。")
-        if org.home:
+        if org.home or route:
             with connect(org) as db:
                 gate(db)
+                if route:
+                    route.verify(db, route_role, target)
         code, text = invoke(spec["command"], org.workspace(project), timeout)
         state = "completed" if code == 0 else "failed"
         note = f"exit={code}"

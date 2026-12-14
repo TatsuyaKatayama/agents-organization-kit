@@ -85,3 +85,47 @@ class GoalManager:
             (goal, stage, actor, canonical(options), evidence, canonical(ranking), now()),
         ).lastrowid
         return {"id": key, **ranking}
+
+    def record_result(self, goal, actor, options, conditions, output):
+        from dataclasses import astuple
+
+        from .execution import VersionRef
+
+        row = self.db.execute("SELECT project,owner FROM goals WHERE id=?", (goal,)).fetchone()
+        if (
+            not row
+            or actor != row[1]
+            or not options
+            or not conditions
+            or not isinstance(output, VersionRef)
+        ):
+            raise ValueError("担当者・実績値・観測条件・出力版を確認してください。")
+        require(self.check, actor, "record_result", (row[0], goal, output))
+        return self.db.execute(
+            "INSERT INTO observations VALUES(NULL,?,?,?,?,?,?)",
+            (
+                goal,
+                actor,
+                canonical(options),
+                canonical(conditions),
+                canonical(astuple(output)),
+                now(),
+            ),
+        ).lastrowid
+
+    def record_evaluation(self, observation, actor, evidence):
+        row = self.db.execute("SELECT * FROM observations WHERE id=?", (observation,)).fetchone()
+        if not row:
+            raise ValueError("未登録の実績です。")
+        if self.db.execute(
+            "SELECT 1 FROM invalid_versions WHERE kind=? AND object_id=? AND version=?",
+            json.loads(row["output"]),
+        ).fetchone():
+            raise ValueError("出力版が失効しました。")
+        evaluation = self.evaluate(
+            row["goal"], actor, "actual", json.loads(row["options"]), evidence
+        )
+        self.db.execute(
+            "UPDATE goal_results SET observation=? WHERE id=?", (observation, evaluation["id"])
+        )
+        return {**evaluation, "observation": observation}

@@ -197,7 +197,7 @@ class Ledger:
         self.db.execute("UPDATE sessions SET closed_at=? WHERE id=?", (at, session))
         return {"id": session, "closed_at": at}
 
-    def begin_acp(self, project, deployment, task, parent):
+    def begin_acp(self, project, deployment, task, parent, *, route=None):
         session = self.open_session(project, deployment.agent)
         sid = session["id"]
         self.db.execute(
@@ -205,7 +205,13 @@ class Ledger:
             (sid, deployment.name, deployment.runtime, deployment.summary()["revision"]),
         )
         ref = VersionRef("deployment", deployment.name, deployment.summary()["revision"])
-        job = self.create_job(task, sid, parent, refs=(ref,))
+        job = self.create_job(
+            task,
+            sid,
+            parent,
+            refs=(ref, *route.refs(self)) if route else (ref,),
+            tasks=(route.task,) if route else (),
+        )
         self.update_job(job["id"], sid, "running")
         return sid, job["id"]
 

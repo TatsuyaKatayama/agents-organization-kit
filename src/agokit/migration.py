@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 10
+VERSION = 11
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,15 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    11: """
+CREATE TABLE organization_designs (name TEXT,revision TEXT,analysis TEXT,version TEXT,body TEXT NOT NULL,PRIMARY KEY(name,revision));
+CREATE TABLE adoptions (id INTEGER PRIMARY KEY,project TEXT REFERENCES projects,name TEXT,revision TEXT,actor TEXT,reason TEXT,at TEXT,FOREIGN KEY(name,revision) REFERENCES organization_designs);
+CREATE TABLE observations (id INTEGER PRIMARY KEY,goal INTEGER REFERENCES goals,actor TEXT,options TEXT,conditions TEXT,output TEXT,at TEXT);
+ALTER TABLE goal_results ADD COLUMN observation INTEGER REFERENCES observations;
+CREATE TABLE requirements (scope TEXT,subject TEXT,revision TEXT,body TEXT,exceptions TEXT,PRIMARY KEY(scope,subject,revision));
+CREATE TABLE requirement_changes (id INTEGER PRIMARY KEY,scope TEXT,subject TEXT,previous TEXT,revision TEXT,action TEXT,affected TEXT,effective TEXT,actor TEXT,reason TEXT,FOREIGN KEY(scope,subject,revision) REFERENCES requirements);
+CREATE TABLE exceptions (id INTEGER PRIMARY KEY,scope TEXT,subject TEXT,revision TEXT,rule TEXT,project TEXT,task TEXT,purpose TEXT,actor TEXT,reason TEXT,expires TEXT,FOREIGN KEY(scope,subject,revision) REFERENCES requirements);
+""",
     10: """
 ALTER TABLE operation_calls ADD COLUMN digest TEXT;
 CREATE UNIQUE INDEX operation_request ON operation_calls(digest) WHERE state IN ('reserved','sending','unknown');

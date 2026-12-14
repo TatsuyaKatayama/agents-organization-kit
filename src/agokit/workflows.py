@@ -8,10 +8,11 @@ from pathlib import Path
 
 from . import coordination
 from .deployment import Deployment, definition
+from .designs import ProjectRoute, require_route
 from .dispatch import ask
 from .execution import ExecutionContext, ToolExecutor, VersionRef
 from .history import VersionManager
-from .ledger import connect
+from .ledger import connect, read_only
 from .mediation import WorkflowManager
 from .organization import Organization, validate_id
 from .permissions import PermissionManager
@@ -58,6 +59,23 @@ class Team:
         return Deployment.load(org, self.members[role], resolve=False).agent
 
 
+def project_team(ledger, team, project):
+    if ledger.version < 11:
+        return team
+    row = ledger.db.execute(
+        """SELECT d.body FROM adoptions a JOIN organization_designs d
+       ON a.name=d.name AND a.revision=d.revision WHERE a.project=? ORDER BY a.id DESC LIMIT 1""",
+        (project,),
+    ).fetchone()
+    if not row:
+        return team
+    roles = json.loads(row[0])["roles"]
+    members = {k: roles.get(k, {}).get("deployment", v) for k, v in team.members.items()}
+    effective = replace(team, members=members)
+    coordination.validate(ledger.org, effective)
+    return effective
+
+
 def workflow_path(org: Organization, name: str) -> Path:
     path = org.root / "workflows" / f"{validate_id(name)}.py"
     if not path.is_file() or not path.resolve().is_relative_to(org.root / "workflows"):
@@ -76,6 +94,9 @@ def _current_team(org, execution):
     """Look up the current assignment without silently switching an active job to a new one."""
     current = Organization.load(org.root)
     team = Team.load(current, execution.team_id)
+    if execution.task_refs:
+        with read_only(org) as ledger:
+            team = project_team(ledger, team, execution.project_id)
     role = execution.role_id
     if current.name != execution.organization_id or (
         role != "secretary" and role not in team.members
@@ -91,7 +112,7 @@ def config_version(org, team):
     return hashlib.sha256(config.encode()).hexdigest()
 
 
-def _workflow_context(ctx, name, path, job, agent):
+def _workflow_context(ctx, name, path, job, agent, pinned):
     def check(execution, operation):
         return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
 
@@ -109,7 +130,9 @@ def _workflow_context(ctx, name, path, job, agent):
         "deployment_ref": deployment,
         "workspace_id": ctx.project,
         "timeout": None,
+        "task_refs": (ctx.route.task,) if ctx.route else (),
         "version_refs": (
+            *pinned,
             VersionRef("workflow", name, hashlib.sha256(path.read_bytes()).hexdigest()),
         ),
     }
@@ -135,6 +158,7 @@ class Context:
     job: int | None
     stack: tuple[str, ...]
     execution: ExecutionContext | None = None
+    route: ProjectRoute | None = None
 
     def _current(self):
         return _current_team(self.org, self.execution) if self.execution else self.team
@@ -174,6 +198,9 @@ class Context:
             require(check, actor, operation, scope)
             return Access.ALLOW
 
+        if self.route:
+            with connect(self.org) as ledger:
+                self.route.resolve(ledger, role, self.team.members[role])
         return await ask(
             self.org,
             self.team.members[role],
@@ -184,6 +211,8 @@ class Context:
             source=source,
             refs=refs,
             check=authorize,
+            route=self.route,
+            route_role=role,
         )
 
     async def run(self, name, task, *, role=None, subtask=None):
@@ -212,7 +241,14 @@ class Context:
         if self.role not in self.team.members:
             raise ValueError("業務ツールには配置済みの担当者が必要です。")
         return run_tool(
-            self.org, self.team.members[self.role], name, self.project, timeout, self.job
+            self.org,
+            self.team.members[self.role],
+            name,
+            self.project,
+            timeout,
+            self.job,
+            route=self.route,
+            route_role=self.role,
         )
 
     def review(self, child, accepted, reason):
@@ -252,11 +288,17 @@ async def _run_step(ctx, name, task, subtask):
 
             DeploymentManager(db).current(Deployment.load(ctx.org, ctx.team.members[ctx.role]))
 
-        job = db.create_job(name, ctx.session, ctx.job, workflow=True)["id"]
+        require_route(db, ctx.project, ctx.route)
+        pinned = ctx.route.refs(db) if ctx.route else ()
+        if ctx.route and ctx.role != "secretary":
+            ctx.route.verify(db, ctx.role, Deployment.load(ctx.org, ctx.team.members[ctx.role]))
+        job = db.create_job(
+            name, ctx.session, ctx.job, workflow=True, tasks=(ctx.route.task,) if ctx.route else ()
+        )["id"]
         bind(db, job)
         db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
         executor, execution = _workflow_context(
-            ctx, name, path, job, db._active(ctx.session)["agent"]
+            ctx, name, path, job, db._active(ctx.session)["agent"], pinned
         )
         refs = [
             *execution.version_refs,
@@ -309,7 +351,19 @@ async def _run_step(ctx, name, task, subtask):
     return {"job": job, "state": "approval", "response": result}
 
 
-async def run_workflow(org, name, project, team, task, role="secretary"):
+async def run_workflow(
+    org,
+    name,
+    project,
+    team,
+    task,
+    role="secretary",
+    *,
+    task_id=None,
+    check=None,
+    artifacts=(),
+    purpose="execute",
+):
     group = Team.load(org, team)
     if role not in group.proposers:
         raise ValueError(f"{role} に起案権がありません。")
@@ -317,9 +371,15 @@ async def run_workflow(org, name, project, team, task, role="secretary"):
         from .intake import gate
 
         gate(db)
+        route = ProjectRoute.current(db, project, task_id, check, artifacts, purpose)
+        if task_id and not route:
+            raise ValueError("タスクの設計案が採用されていません。")
+        group = project_team(db, group, project)
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
-        return await _execute(Context(org, group, project, role, sid, None, ()), name, task)
+        return await _execute(
+            Context(org, group, project, role, sid, None, (), route=route), name, task
+        )
     finally:
         with connect(org) as db:
             db.close_session(sid)

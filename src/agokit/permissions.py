@@ -84,7 +84,9 @@ class PermissionManager:
 
         row, owner, rule = self.check_state(job)
         org = Organization.load(self.db.org.root)
-        team = Team.load(org, owner["team"])
+        from .workflows import project_team
+
+        team = project_team(self.db, Team.load(org, owner["team"]), row["project"])
         decision = team.coordination.get("decision", {})
         if original:
             if role != owner["approver"]:
