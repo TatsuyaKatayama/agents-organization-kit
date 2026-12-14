@@ -1,9 +1,11 @@
 """Track ACP continuations and distinguish per-turn usage from cumulative snapshots."""
 
+import hashlib
 import json
 from decimal import Decimal
 
 from .ledger import connect
+from .mediation import SessionManager, require
 
 
 def source_info(db, source):
@@ -18,7 +20,10 @@ def source_info(db, source):
     return row
 
 
-def begin(db, deployment, project, task, parent, source, handoff):
+def begin(db, deployment, project, task, parent, source, handoff, *, check=None, refs=()):
+    manager = SessionManager(db, check)
+    refs = tuple(refs)
+    manager.verify(project, deployment.agent, refs)
     root = None
     external = None
     workspace = str(db.org.workspace(project))
@@ -30,7 +35,9 @@ def begin(db, deployment, project, task, parent, source, handoff):
             or old["project"] != project
         ):
             raise ValueError("元の案件または担当者と一致しません。")
+        protected = manager.sources(old["root"])
         if handoff is None:
+            manager.verify(project, deployment.agent, protected)
             external = old["external_id"]
             root = old["root"]
             if (
@@ -52,12 +59,25 @@ def begin(db, deployment, project, task, parent, source, handoff):
                 raise ValueError(f"継続先のセッション {newer[0]} を確認してください。")
         elif not handoff.strip():
             raise ValueError("引き継ぎ要約を指定してください。")
-    session, job = db.begin_acp(project, deployment, task, parent)
+        elif protected:
+            if not refs:
+                raise ValueError("引継ぎ要約の情報源が必要です。")
+            require(
+                check,
+                deployment.agent,
+                "handoff",
+                (project, source, hashlib.sha256(handoff.encode()).hexdigest(), refs),
+            )
+    session, job = db.begin_acp(
+        project, deployment, "ACP" if refs or (source is not None and protected) else task, parent
+    )
     mode = "restore" if external else "handoff" if handoff else "new"
     db.db.execute(
         "INSERT INTO acp_turns(session,job,source,root,workspace,mode) VALUES (?,?,?,?,?,?)",
         (session, job, source, root or session, workspace, mode),
     )
+    if refs:
+        manager.protect(session, refs)
     return session, job, external, mode
 
 

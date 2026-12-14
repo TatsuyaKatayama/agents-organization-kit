@@ -230,6 +230,26 @@ class JobManager:
                 or type(required) is not bool
             ):
                 raise ValueError("待機理由と相手を確認してください。")
+            if required and isinstance(target, str) and target.startswith("job:"):
+                dependency = int(target[4:])
+                other = self.ledger._job(dependency)
+                if (
+                    target != f"job:{dependency}"
+                    or other["project"] != row["project"]
+                    or (reason == "child" and other["parent"] != job)
+                ):
+                    raise ValueError("待機先を確認してください。")
+                if self.db.execute(
+                    """WITH RECURSIVE chain(id) AS (
+                    SELECT ? UNION SELECT CAST(substr(w.target,5) AS INTEGER) FROM chain c
+                    JOIN waits w ON w.job=c.id JOIN jobs j ON j.id=c.id AND j.current_attempt=w.attempt
+                    WHERE w.required AND w.resolved_at IS NULL AND w.target LIKE 'job:%'
+                    UNION SELECT j.id FROM jobs j JOIN chain c ON j.parent=c.id
+                    WHERE j.state NOT IN ('failed','cancelled','completed')
+                    ) SELECT 1 FROM chain WHERE id=?""",
+                    (dependency, job),
+                ).fetchone():
+                    raise OnHold("必須待機が循環します。")
             if reason == "approval" and target == "workflow":
                 raise ValueError("成果決裁待ちは実行コアが設定します。")
             self._checkpoint(old, checkpoint, remaining_ms, counters)

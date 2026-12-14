@@ -12,6 +12,7 @@ from .dispatch import ask
 from .execution import ExecutionContext, ToolExecutor, VersionRef
 from .history import VersionManager
 from .ledger import connect
+from .mediation import WorkflowManager
 from .organization import Organization, validate_id
 from .permissions import PermissionManager
 
@@ -169,16 +170,16 @@ class Context:
             source=source,
         )
 
-    async def run(self, name, task, *, role=None):
+    async def run(self, name, task, *, role=None, subtask=None):
         current = self._current()
         if role is None or role == self.role:
-            return await _execute(self, name, task)
+            return await _execute(self, name, task, subtask)
         coordination.allow(current, "delegate", self.role, role)
         agent = self.team.agent(self.org, role)
         with connect(self.org) as db:
             sid = db.open_session(self.project, agent)["id"]
         try:
-            return await _execute(replace(self, role=role, session=sid), name, task)
+            return await _execute(replace(self, role=role, session=sid), name, task, subtask)
         finally:
             with connect(self.org) as db:
                 db.close_session(sid)
@@ -207,12 +208,20 @@ class Context:
 decide = coordination.vote
 
 
-async def _execute(ctx, name, task):
-    if name in ctx.stack or len(ctx.stack) >= 12:
-        raise ValueError(f"ワークフローの循環または階層上限: {name}")
+async def _execute(ctx, name, task, subtask=None):
     path = workflow_path(ctx.org, name)
     with connect(ctx.org) as db:
+        agent = db._active(ctx.session)["agent"]
+        scope = WorkflowManager(db).check_path(
+            ctx.project,
+            ctx.job,
+            ctx.execution.attempt_id if ctx.execution else None,
+            agent,
+            name,
+            subtask,
+        )
         job = db.create_job(name, ctx.session, ctx.job, workflow=True)["id"]
+        db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
         executor, execution = _workflow_context(
             ctx, name, path, job, db._active(ctx.session)["agent"]
         )
