@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 2
+VERSION = 3
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,13 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    3: """
+CREATE TABLE invocations (
+    token TEXT PRIMARY KEY, job INTEGER, attempt INTEGER, operation TEXT, digest TEXT,
+    state TEXT, at TEXT, evidence TEXT, FOREIGN KEY(job,attempt) REFERENCES attempts
+);
+CREATE UNIQUE INDEX unresolved_call ON invocations(job,attempt,operation) WHERE state='unknown';
+""",
     2: """
 CREATE TABLE capacities (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL);
 CREATE TABLE reservations (
