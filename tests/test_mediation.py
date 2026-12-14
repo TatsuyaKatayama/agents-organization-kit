@@ -4,7 +4,7 @@ from agokit import usage
 from agokit.deployment import Deployment
 from agokit.execution import Access, OnHold, VersionRef
 from agokit.ledger import connect
-from agokit.mediation import CommunicationManager, SessionManager, WorkflowManager
+from agokit.mediation import CommunicationManager, Denied, SessionManager, WorkflowManager
 from agokit.organization import Organization
 from examples.add_echo import add_echo
 
@@ -35,7 +35,7 @@ class MediationTest(OrganizationCase):
                 c.check = lambda a, o, s: (
                     Access.DENY if a == "checker" and "private" in s else Access.ALLOW
                 )
-                with self.assertRaises(OnHold):
+                with self.assertRaises(Denied):
                     c.receive(request, "checker", open_refs=True)
                 c.check = allow
                 self.assertEqual(
@@ -59,7 +59,7 @@ class MediationTest(OrganizationCase):
             args = (db, dep, "test", "private text", None)
             sid, job, *_ = usage.begin(*args, None, None, check=allow, refs=("public", "private"))
             self.assertEqual(db._job(job)["title"], "ACP")
-            with self.assertRaises(OnHold):
+            with self.assertRaises(Denied):
                 usage.verify_turn(db, sid, dep, lambda *args: Access.DENY)
             db.bind_acp(sid, "external")
             db.end_acp(job, sid, "end_turn", "completed")
@@ -67,7 +67,7 @@ class MediationTest(OrganizationCase):
             def restricted(a, o, s):
                 return Access.DENY if "private" in s else Access.ALLOW
 
-            with self.assertRaises(OnHold):
+            with self.assertRaises(Denied):
                 usage.begin(*args, sid, None, check=restricted)
             new, _, external, mode = usage.begin(
                 *args, sid, "summary", check=restricted, refs=("public",)

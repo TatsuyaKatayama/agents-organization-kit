@@ -226,13 +226,34 @@ class RuntimeManager(DeploymentManager):
         ):
             raise ValueError("転送待ちの成果物ではありません。")
         require(self.check, actor, "transfer", (request, expected))
+        job, attempt = row["job"], row["attempt"]
+        current = self.ledger._job(job)
+        if (
+            current["current_attempt"] != attempt
+            or current["state"] not in ("waiting", "suspended")
+            or not self.db.execute(
+                """SELECT 1 FROM waits WHERE job=? AND attempt=? AND reason='dependency'
+                    AND target=? AND resolved_at IS NULL""",
+                (job, attempt, "transfer:" + request),
+            ).fetchone()
+        ):
+            self.db.execute(
+                "INSERT INTO external_observations(request,actor,state,evidence,at) VALUES (?,?,?,?,?)",
+                (request, actor, "late_transfer", json.dumps([expected, received]), now()),
+            )
+            self.db.execute(
+                "UPDATE external_work SET transfer='quarantined' WHERE request=?", (request,)
+            )
+            return False
         if received == expected:
             self.db.execute(
                 """UPDATE waits SET resolved_at=?,outcome='met' WHERE job=? AND attempt=? AND reason='dependency' AND target=? AND resolved_at IS NULL""",
                 (now(), row["job"], row["attempt"], "transfer:" + request),
             )
             status = "waiting" if self.ledger.reasons(row["job"], row["attempt"]) else "pending"
-            self.ledger._record(row["job"], None, "transferred", status, actor=actor)
+            if current["state"] == "suspended":
+                status = "suspended"
+            self.ledger._record(job, None, "transferred", status, actor=actor)
             self.db.execute(
                 "UPDATE external_work SET transfer='received' WHERE request=?", (request,)
             )

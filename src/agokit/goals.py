@@ -30,6 +30,8 @@ def compare(criteria, options):
         )
     if not scores:
         return {"state": "infeasible"}
+    if not criteria["priorities"]:
+        return {"state": "feasible", "eligible": sorted(scores), "winner": None}
     ordered = sorted(scores, key=scores.get)
     tied = len(ordered) > 1 and scores[ordered[0]] == scores[ordered[1]]
     return {
@@ -46,7 +48,8 @@ class GoalManager:
 
     def plan(self, project, owner, evaluator, period, required, priorities, *, parent=None):
         if (
-            not all((period, owner, evaluator, priorities))
+            not all((period, owner, evaluator))
+            or not (required or priorities)
             or any(d not in ("min", "max") or not _number(n) for d, n in required.values())
             or any(d not in ("min", "max") for _, d in priorities)
             or len({k for k, _ in priorities}) != len(priorities)

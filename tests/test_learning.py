@@ -9,7 +9,7 @@ from agokit.deployment import Deployment
 from agokit.execution import Access, OnHold
 from agokit.learning import KnowledgeManager
 from agokit.ledger import connect
-from agokit.mediation import CommunicationManager
+from agokit.mediation import CommunicationManager, Denied
 from agokit.organization import Organization
 from agokit.runtime import DeploymentManager
 from examples.add_echo import add_echo
@@ -66,7 +66,7 @@ class LearningTest(OrganizationCase):
             item = m.record_knowledge(obs, self.owner, "knowledge", "condition")
             self.assertEqual(m.share(item, self.owner, "reader", "review")["content"], "knowledge")
             m.check = lambda a, o, s: Access.DENY if a == "reader" and "B" in s else Access.ALLOW
-            with self.assertRaises(OnHold):
+            with self.assertRaises(Denied):
                 m.share(item, self.owner, "reader", "review")
 
     def test_change(self):
