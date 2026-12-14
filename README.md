@@ -8,6 +8,8 @@
 
 [v0.1.0 リリースノート](CHANGELOG.md) ・ [基本設計](docs/設計書.md) ・ [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0)
 
+`develop` では、ジョブの試行・待機、成果物の受入、配置の管理、振り返りまでの Python API を追加しています。[開発版の実装範囲と試験](docs/共通ツール・スキル・ワークフロー設計.md#development-coverage)に、利用するクラスと既存 CLI との接続箇所をまとめています。
+
 CLI だけを使う場合は、Python 3.11 以上の仮想環境でダウンロードした wheel をインストールします。
 
 ```console

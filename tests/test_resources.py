@@ -40,6 +40,34 @@ class ResourceTest(OrganizationCase):
             self.assertEqual(db._job(3)["state"], "waiting")
             self.assertEqual(rm.get_resources()["held"], dict.fromkeys("abc", 1))
 
+    def test_parent_lock_and_alternative_capacity(self):
+        with connect(self.org) as db:
+            sid = db.open_session("test")["id"]
+            db.create_job("parent", sid)
+            db.create_job("child", sid, 1)
+            db.create_job("other", sid)
+            rm = ResourceManager(db)
+            rm.set_resource_policy("lock", 1)
+            rm.reserve_resources(1, 1, "parent", {"lock": 1})
+            with self.assertRaisesRegex(OnHold, "循環"):
+                rm.reserve_resources(2, 1, "child", {"lock": 1})
+            rm.set_resource_policy("lock", 2)
+            rm.reserve_resources(3, 1, "other", {"lock": 1})
+            self.assertEqual(rm.reserve_resources(2, 1, "child", {"lock": 1})["state"], "waiting")
+            with self.assertRaisesRegex(OnHold, "循環"):
+                rm.jobs.transition(
+                    3,
+                    attempt=1,
+                    revision=db._job(3)["revision"],
+                    command_id="dependency",
+                    action="wait",
+                    actor="secretary",
+                    reason="approval",
+                    target="job:2",
+                )
+            rm.release_resources(2, job=3, attempt=1, stopped=True, evidence="done")
+            self.assertEqual(db._job(2)["state"], "pending")
+
     def test_acceptance(self):
         with connect(self.org) as db:
             sid = db.open_session("test")["id"]

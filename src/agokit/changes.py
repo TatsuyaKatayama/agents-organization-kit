@@ -122,6 +122,19 @@ class ChangeManager(RetrospectiveManager):
             if change["rule"] != rule or self._active(candidate["name"]) != change["previous"]:
                 raise OnHold("現行規則または適用対象が変わりました。再提案してください。")
             if action == "apply":
+                from .organization import Organization
+                from .quality import impact, suite
+
+                org = Organization.load(self.ledger.org.root)
+                name = candidate["name"]
+                tested = json.loads(candidate["content"])
+                actual = {team: suite(org, team)[3] for team in impact(org, name)["teams"]}
+                if (
+                    actual != tested["teams"]
+                    or (org.root / "skills" / name / "SKILL.md").read_text(encoding="utf-8-sig")
+                    != tested["text"]
+                ):
+                    raise OnHold("反映対象と試験済み構成が異なります。")
                 reviewer = self.db.execute(
                     "SELECT actor FROM change_events WHERE change_id=? AND action='approve'", (key,)
                 ).fetchone()[0]

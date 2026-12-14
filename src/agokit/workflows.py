@@ -153,13 +153,27 @@ class Context:
                 self.job, self.execution.attempt_id, create=True
             )
 
-    async def consult(self, role, question, timeout=120, *, source=None):
+    async def consult(self, role, question, timeout=120, *, source=None, refs=(), check=None):
         current = self._current()
         coordination.allow(current, "consult", self.role, role)
         if role not in self.team.members:
             raise ValueError(f"依頼先がチームにありません: {role}")
         if current.members.get(role) != self.team.members[role]:
             raise ValueError("相談先の配置が変更されています。")
+
+        def authorize(actor, operation, scope):
+            from .execution import Access
+            from .mediation import require
+
+            sender = self.execution.executor_id
+            if operation == "read":
+                project, ref = scope
+                require(check, sender, "consult", (project, actor, "consult"))
+                require(check, sender, "read", scope)
+                require(check, sender, "share", (project, ref, actor, "consult"))
+            require(check, actor, operation, scope)
+            return Access.ALLOW
+
         return await ask(
             self.org,
             self.team.members[role],
@@ -168,6 +182,8 @@ class Context:
             parent=self.job,
             timeout=timeout,
             source=source,
+            refs=refs,
+            check=authorize,
         )
 
     async def run(self, name, task, *, role=None, subtask=None):

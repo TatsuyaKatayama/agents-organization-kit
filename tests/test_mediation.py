@@ -59,6 +59,8 @@ class MediationTest(OrganizationCase):
             args = (db, dep, "test", "private text", None)
             sid, job, *_ = usage.begin(*args, None, None, check=allow, refs=("public", "private"))
             self.assertEqual(db._job(job)["title"], "ACP")
+            with self.assertRaises(OnHold):
+                usage.verify_turn(db, sid, dep, lambda *args: Access.DENY)
             db.bind_acp(sid, "external")
             db.end_acp(job, sid, "end_turn", "completed")
 

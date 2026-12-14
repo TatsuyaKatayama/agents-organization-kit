@@ -132,6 +132,10 @@ def reconcile(org, job, role, outcome, evidence):
             (job,),
         ).fetchone():
             raise ValueError("先に承認の行使結果を照合してください。")
+        from .jobs import JobManager
+
+        if JobManager(db)._unconfirmed(job):
+            raise ValueError("先に外部処理を照合してください。")
         current = Organization.load(org.root)
         team = Team.load(current, owner["team"])
         if role != team.approver:
