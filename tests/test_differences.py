@@ -358,6 +358,17 @@ class DesignWorkflowTest(OrganizationCase):
         with connect(org) as db:
             db.create_project("test")
             p = OrganizationManager(db, allow)
+            from agokit.budgets import BudgetManager
+
+            policy = BudgetManager(db, allow).define(
+                "default",
+                "characters",
+                now - timedelta(hours=1),
+                now + timedelta(hours=1),
+                "owner",
+                "consult",
+                hard=50000,
+            )
             task = TaskRef("a", "1", "check")
             p.analyze(task, "verify", "interview", [])
             p.confirm(task, "user", "yes")
@@ -367,6 +378,15 @@ class DesignWorkflowTest(OrganizationCase):
                 "a",
                 "1",
                 situation="test",
+                resources={
+                    "reason": "consult",
+                    "contracts": {
+                        "default": {
+                            "allocation": {"characters": 40000},
+                            "requests": {"reviewer": {"characters": 20000}},
+                        }
+                    },
+                },
                 parameters={k: {"choice": "a", "reason": "b"} for k in PARAMETERS},
                 roles={
                     "reviewer": {
@@ -389,6 +409,11 @@ class DesignWorkflowTest(OrganizationCase):
             run_workflow(org, "review", "test", "demo", "hello", task_id="check", check=allow)
         )
         self.assertEqual(result["state"], "approval")
+
+        with connect(org) as db:
+            report = BudgetManager(db).balance(policy)
+            self.assertGreater(int(report["used"]), 0)
+            self.assertEqual(int(report["free"]), 10000)
 
     def test_structured_requests(self):
         import asyncio
