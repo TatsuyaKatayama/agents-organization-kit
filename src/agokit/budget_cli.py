@@ -82,7 +82,7 @@ def run(org, operation, **args):
                     for r in ledger.db.execute("SELECT id FROM budget_limits ORDER BY id")
                 ],
                 "pending": ledger.rows(
-                    "SELECT id,project,contract,state,at FROM spending WHERE state!='closed'"
+                    "SELECT id,project,contract,state,at,details FROM spending WHERE state!='closed'"
                 ),
                 "grants": ledger.rows("SELECT * FROM budget_grants ORDER BY id"),
             }

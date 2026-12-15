@@ -244,9 +244,7 @@ class BudgetManager:
             elif project in info["allocated_remaining"]:
                 if cost > Decimal(info["allocated_remaining"][project]):
                     holds.append(f"枠{key} 案件への再配分が必要です。")
-            elif (
-                plan and p["hard"] is not None and unit in plan["contracts"][contract]["allocation"]
-            ):
+            elif plan and p["hard"] is not None:
                 holds.append(f"枠{key} 新期間の配分が必要です。")
             projected = Decimal(info["used"]) + Decimal(info["reserved"]) + cost + others
             limits[str(key)] = {"reserved": needs[unit], "unit": unit, "grant": info["grant"]}
@@ -287,9 +285,13 @@ class BudgetManager:
             raise ValueError("消費記録がありません。")
         return dict(row)
 
-    def unknown(self, event):
+    def unknown(self, event, *, minimum=None, excess=0):
+        row = self.event(event)
+        details = json.loads(row["details"])
+        details.update(minimum=quantities(minimum or {}), excess=excess)
         self.db.execute(
-            "UPDATE spending SET state='unknown' WHERE id=? AND state='reserved'", (event,)
+            "UPDATE spending SET state='unknown',details=? WHERE id=? AND state='reserved'",
+            (canonical(details), event),
         )
 
     def settle(self, event, actual, source):
@@ -342,6 +344,9 @@ class BudgetManager:
             raise OnHold("実行中の配置試験です。")
         if event.startswith(("acp:", "probe:")) and "characters" not in values:
             raise ValueError("文字数の照合結果が必要です。")
+        minimum = json.loads(row["details"]).get("minimum", {})
+        if any(Decimal(values.get(k, "-1")) < Decimal(v) for k, v in minimum.items()):
+            raise ValueError("確認済みの消費量を下回っています。")
         if row["state"] not in ("reserved", "unknown", "breach") or any(
             Decimal(values.get(k, "-1")) != Decimal(v)
             for k, v in json.loads(row["actual"] or "{}").items()
@@ -412,9 +417,12 @@ class BudgetManager:
                     raise OnHold(f"契約枠 {key} は失効または枯渇しています。")
 
     def active_plan(self, project):
+        return self.active_design(project).get("resources")
+
+    def active_design(self, project):
         row = self.db.execute(
             """SELECT d.body FROM adoptions a JOIN organization_designs d
             ON a.name=d.name AND a.revision=d.revision WHERE a.project=? ORDER BY a.id DESC LIMIT 1""",
             (project,),
         ).fetchone()
-        return json.loads(row[0]).get("resources") if row else None
+        return json.loads(row[0]) if row else {}

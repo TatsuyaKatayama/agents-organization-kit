@@ -147,3 +147,39 @@ class BudgetCase(OrganizationCase):
         self.assertEqual(self.b.balance(p)["used"], "8")
         with self.assertRaises(ValueError):
             self.b.totals("test", ["one", "one"])
+
+
+class ConcurrentBudget(OrganizationCase):
+    def test_concurrent_reservations(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        org = Organization.load(self.root)
+        t = datetime.now(UTC)
+        with connect(org) as ledger:
+            BudgetManager(ledger, allow).define(
+                "shared",
+                "cpu",
+                t - timedelta(days=1),
+                t + timedelta(days=1),
+                "admin",
+                "test",
+                hard=100,
+            )
+        barrier = Barrier(2)
+
+        def start(key):
+            barrier.wait(timeout=10)
+            with connect(org) as ledger:
+                try:
+                    BudgetManager(ledger).reserve(
+                        key, "shared", key, {"cpu": 60}, guaranteed={"cpu"}
+                    )
+                except Denied:
+                    return False
+                return True
+
+        with ThreadPoolExecutor(2) as workers:
+            self.assertEqual(sorted(workers.map(start, ("a", "b"))), [False, True])
+        with connect(org) as ledger:
+            self.assertEqual(BudgetManager(ledger).balance(1)["remaining"], "40")

@@ -78,21 +78,26 @@ class Meter:
     def metadata(self, meta, usage):
         if not isinstance(meta, dict) or self.closed:
             return
-        credits = meta.get("credits")
-        if isinstance(credits, dict) and credits.get("unit") == "credit":
-            try:
-                value = Decimal(str(credits["usage"])).quantize(
-                    Decimal("0.000000000001"), rounding=ROUND_CEILING
-                )
-                amount(value)
-            except (KeyError, ValueError, InvalidOperation):
-                self.conflict = True
-            else:
-                self.conflict |= self.credit is not None and self.credit != value
-                self.credit = value
+        # KAS session_usage.credits is cumulative, including restored turns.
+        if meta.get("kind") == "turn_completion":
+            summaries = meta.get("promptTurnSummaries")
+            for entry in summaries if isinstance(summaries, list) else []:
+                if not isinstance(entry, dict) or entry.get("unit") != "credit":
+                    continue
+                try:
+                    raw = Decimal(str(entry["usage"]))
+                    if not raw.is_finite() or raw < 0:
+                        raise ValueError("不正な利用実績です。")
+                    value = raw.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
+                    amount(value)
+                except (KeyError, ValueError, InvalidOperation):
+                    self.conflict = True
+                else:
+                    self.conflict |= self.credit is not None and self.credit != value
+                    self.credit = value
             if self.conflict:
                 usage.pop("credits", None)
-            else:
+            elif self.credit is not None:
                 usage["credits"] = str(self.credit)
         data = meta.get("breakdown")
         if isinstance(data, dict):
@@ -113,6 +118,18 @@ class Meter:
 
     def begin(self, ledger, deployment, event, project, text):
         settings = profile(ledger, deployment)
+        manager = BudgetManager(ledger)
+        plan = manager.active_plan(project)
+        if plan:
+            contract = settings["contract"]
+            if contract not in plan["contracts"]:
+                raise BeforeSend("採用案にない契約です。")
+            roles = manager.active_design(project)["roles"]
+            if not any(
+                roles[role].get("deployment") == deployment
+                for role in plan["contracts"][contract]["requests"]
+            ):
+                raise BeforeSend("採用案の配置と負担契約が一致しません。")
         self.sent = len(text)
         self.limit = settings["receive"]
         if self.sent > settings["send"]:
@@ -122,7 +139,7 @@ class Meter:
             "credit": settings["credits"],
             "tokens": settings["tokens"],
         }
-        details = BudgetManager(ledger).reserve(
+        details = manager.reserve(
             event, settings["contract"], project, needs, guaranteed={"characters"}
         )
         return {
@@ -165,7 +182,9 @@ async def bounded_prompt(client, conn, text, org, event):
         meter.closed = True
         client.chunks.clear()
         with connect(org) as ledger:
-            BudgetManager(ledger).unknown(event)
+            BudgetManager(ledger).unknown(
+                event, minimum={"characters": meter.sent + meter.received}, excess=meter.excess
+            )
         with suppress(Exception):
             await asyncio.wait_for(conn.cancel(session_id=client.external_id), timeout=1)
         raise

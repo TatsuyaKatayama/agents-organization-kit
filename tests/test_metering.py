@@ -88,11 +88,24 @@ class MeterTests(OrganizationCase):
         status = self.run_cli("budget", "show")
         self.assertEqual(status["pending"][0]["state"], "unknown")
         self.assertIn("凍結", self.ask(True))
+        minimum = json.loads(status["pending"][0]["details"])["minimum"]["characters"]
+        self.assertIn(
+            "下回",
+            self.run_cli(
+                "budget",
+                "reconcile",
+                status["pending"][0]["id"],
+                json.dumps({"characters": 0}),
+                "--reason",
+                "test",
+                error=True,
+            ),
+        )
         self.run_cli(
             "budget",
             "reconcile",
             status["pending"][0]["id"],
-            json.dumps({"characters": 123}),
+            json.dumps({"characters": minimum}),
             "--reason",
             "test",
         )
@@ -108,6 +121,24 @@ class MeterTests(OrganizationCase):
         restored = self.run_cli(*args)
         self.assertEqual(restored["usage"]["characters"]["sent"], 2)
         self.assertEqual(restored["usage"]["characters"]["received"], 8)
+
+    def test_probe_limits(self):
+        self.configure(send=1)
+        plan = self.run_cli("setup")
+        result = self.run_cli(
+            "deployment",
+            "test",
+            self.deploy,
+            "--candidate",
+            plan["candidate"],
+            "--prompt",
+            "--test-id",
+            "blocked",
+            exit_code=1,
+        )
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["detail"], "BeforeSend")
+        self.assertFalse(self.run_cli("budget", "show")["pending"])
 
     def test_credit_postpaid(self):
         self.configure()
@@ -128,12 +159,48 @@ class MeterTests(OrganizationCase):
         c.previous = "agent_message_chunk"
         c.external_id = "ext"
         info = {
-            "credits": {"usage": 0.028904110779436155, "unit": "credit"},
+            "kind": "turn_completion",
+            "promptTurnSummaries": [{"usage": 0.028904110779436155, "unit": "credit"}],
             "breakdown": {"tools": {"tokens": 5765}},
         }
         update = SimpleNamespace(field_meta={"kiro": info}, session_update="agent_message_chunk")
         for _ in range(2):
             asyncio.run(c.session_update("ext", update))
+        c.meter.metadata(
+            {"kind": "session_usage", "credits": [{"usage": 2.5, "unit": "credit"}]}, c.usage
+        )
         self.assertEqual(c.usage["credits"], "0.028904110780")
         self.assertNotIn("tokens", c.usage)
         self.assertEqual(c.usage["context_breakdown"]["tools"], 5765)
+
+    def test_missing_soft_report(self):
+        self.stream()
+        self.configure()
+        self.limit("credit", "--soft", 1000)
+        self.ask()
+        self.assertEqual(self.run_cli("budget", "show")["limits"][0]["unreported"], 1)
+        self.assertIsNone(self.run_cli("usage")["credits"])
+
+    def test_contract_snapshot_cli(self):
+        self.configure()
+        t = datetime.now(UTC)
+        self.run_cli(
+            "budget",
+            "windows",
+            "ac",
+            "--observed",
+            t.isoformat(),
+            "--expires",
+            (t + timedelta(minutes=5)).isoformat(),
+            "--window",
+            "short",
+            "5",
+            (t + timedelta(hours=5)).isoformat(),
+            "--window",
+            "weekly",
+            "100",
+            (t + timedelta(days=7)).isoformat(),
+            "--reason",
+            "test",
+        )
+        self.assertIn("weekly", self.ask(True))
