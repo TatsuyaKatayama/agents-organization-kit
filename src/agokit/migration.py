@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 12
+VERSION = 13
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,13 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    13: """
+CREATE TABLE budget_limits(id INTEGER PRIMARY KEY,contract TEXT,unit TEXT,scope TEXT,subject TEXT,start TEXT,end TEXT,soft TEXT,normal TEXT,hard TEXT,actor TEXT,reason TEXT, UNIQUE(contract,unit,scope,subject,start,end));
+CREATE TABLE budget_grants(id INTEGER PRIMARY KEY,policy INTEGER REFERENCES budget_limits,amount TEXT,expires TEXT,actor TEXT,reason TEXT,at TEXT,revoked TEXT,revoke_actor TEXT,revoke_reason TEXT);
+CREATE TABLE spending(id TEXT PRIMARY KEY,contract TEXT,project TEXT,team TEXT,at TEXT,details TEXT,state TEXT,actual TEXT,source TEXT,closed TEXT);
+CREATE INDEX spending_by_contract ON spending(contract,at);
+CREATE TABLE budget_teams(project TEXT PRIMARY KEY,team TEXT,actor TEXT,reason TEXT);
+""",
     12: """
 CREATE TABLE handoffs (id INTEGER PRIMARY KEY,request TEXT REFERENCES external_work,owner TEXT,actor TEXT,evidence TEXT,at TEXT);
 CREATE TABLE wait_owners (wait_id INTEGER REFERENCES waits,resolver INTEGER REFERENCES jobs,attempt INTEGER,owner TEXT,PRIMARY KEY(wait_id,resolver));
