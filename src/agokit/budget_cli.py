@@ -49,6 +49,17 @@ def register(commands):
     grant.add_argument("total")
     grant.add_argument("--expires", type=datetime.fromisoformat, required=True)
     command("revoke").add_argument("grant", type=int)
+    windows = command("windows")
+    windows.add_argument("contract")
+    windows.add_argument("--observed", type=datetime.fromisoformat, required=True)
+    windows.add_argument("--expires", type=datetime.fromisoformat, required=True)
+    windows.add_argument(
+        "--window",
+        nargs=3,
+        action="append",
+        required=True,
+        metavar=("NAME", "USED_PERCENT", "RESET"),
+    )
     settle = command("reconcile")
     settle.add_argument("event")
     settle.add_argument("actual", type=json.loads, help="単位ごとの実績JSON")
@@ -62,8 +73,10 @@ def run(org, operation, **args):
     with connect(org) as ledger:
         manager = BudgetManager(ledger, check)
         if operation == "show":
+            cfg = profile(ledger, args["deployment"])
             return {
-                "profile": profile(ledger, args["deployment"]),
+                "profile": cfg,
+                "windows": manager.last_report(cfg["contract"]),
                 "limits": [
                     manager.balance(r[0])
                     for r in ledger.db.execute("SELECT id FROM budget_limits ORDER BY id")
@@ -74,6 +87,23 @@ def run(org, operation, **args):
                 "grants": ledger.rows("SELECT * FROM budget_grants ORDER BY id"),
             }
         args["actor"] = "local-owner"
+        if operation == "windows":
+            data = {
+                label: (used, datetime.fromisoformat(reset))
+                for label, used, reset in args["window"]
+            }
+            if len(data) != len(args["window"]):
+                raise ValueError("制限窓が重複しています。")
+            return {
+                "id": manager.report_windows(
+                    args["contract"],
+                    args["observed"],
+                    args["expires"],
+                    data,
+                    args["actor"],
+                    args["reason"],
+                )
+            }
         if operation == "configure":
             return configure(ledger, check, **args)
         if operation == "reconcile":

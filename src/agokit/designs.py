@@ -31,7 +31,17 @@ class DesignStore:
     """Part of OrganizationManager. Drafts are immutable, adoption is append-only."""
 
     def save_organization_design(
-        self, name, revision, analysis, version, *, situation, parameters, roles, independent=()
+        self,
+        name,
+        revision,
+        analysis,
+        version,
+        *,
+        situation,
+        parameters,
+        roles,
+        independent=(),
+        resources=None,
     ):
         for field in (name, revision, analysis, version, situation):
             text(field)
@@ -81,6 +91,11 @@ class DesignStore:
             "roles": roles,
             "independent": independent,
         }
+        if resources is not None:
+            from .resource_plans import validate
+
+            validate(resources, roles)
+            body["resources"] = resources
         self.db.execute(
             "INSERT INTO organization_designs VALUES (?,?,?,?,?)",
             (name, revision, analysis, version, json.dumps(body, ensure_ascii=False)),
@@ -150,13 +165,17 @@ class DesignStore:
         result["ready"] = not any(v for k, v in result.items() if k != "coverage")
         return result
 
-    def compare_designs(self, *keys):
+    def compare_designs(self, *keys, project=None):
         designs = [self.get_organization_design(*k) for k in keys]
         if len(set(keys)) < 2 or len({(d["analysis"], d["version"]) for d in designs}) != 1:
             raise ValueError("同一の分析版に対する異なる案を指定してください。")
+        from .resource_plans import alternatives
+
+        checks = [self.validate_organization_design(*k) for k in keys]
         return {
+            **(alternatives(self.ledger, project, designs, checks) if project is not None else {}),
             "designs": designs,
-            "checks": [self.validate_organization_design(*k) for k in keys],
+            "checks": checks,
             "differences": {
                 p: values
                 for p in PARAMETERS
@@ -171,16 +190,29 @@ class DesignStore:
         if not checks["ready"]:
             raise OnHold("設計案の不足・保留・兼任制限を確認してください。")
         d = self.get_organization_design(name, revision)
+        from .budgets import BudgetManager
+        from .resource_plans import assess
+
+        plan = assess(self.ledger, project, d)
+        if plan or BudgetManager(self.ledger).active_plan(project):
+            require(self.check, actor, "budget_allocate", (project, name, revision, plan))
         for t in checks["coverage"]:
             self.link(
                 TaskRef(d["analysis"], d["version"], t),
                 "decision",
                 VersionRef("design", name, revision),
             )
-        return self.db.execute(
+        adoption = self.db.execute(
             "INSERT INTO adoptions(project,name,revision,actor,reason,at) VALUES (?,?,?,?,?,?)",
             (project, name, revision, actor, text(reason), now()),
         ).lastrowid
+
+        self.db.execute("DELETE FROM allocations WHERE project=?", (project,))
+        self.db.executemany(
+            "INSERT INTO allocations VALUES(?,?,?,?)",
+            ((project, key, total, adoption) for key, total in plan.get("shares", {}).items()),
+        )
+        return adoption
 
     def adoption_history(self, project):
         return self.ledger.rows("SELECT * FROM adoptions WHERE project=? ORDER BY id", project)
