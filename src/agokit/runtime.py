@@ -100,7 +100,10 @@ class DeploymentManager:
             or model == "auto"
         ):
             raise ValueError("実モデルまたは確認した系列、試験結果と根拠が必要です。")
-        if self.current(Deployment.load(self.ledger.org, name)) != generation or not generation:
+        target = Deployment.load(self.ledger.org, name)
+        if target.model not in (None, "auto", model):
+            raise OnHold("指定モデルと試験対象が一致しません。")
+        if self.current(target) != generation or not generation:
             raise OnHold("試験対象の配置世代が異なります。")
         self.db.execute(
             "INSERT INTO capability_tests(name,generation,feature,model,series,passed,evidence,at) VALUES (?,?,?,?,?,?,?,?)",
@@ -112,6 +115,8 @@ class DeploymentManager:
         generation = self.current(target)
         if agent != target.agent:
             raise OnHold("担当者と配置が一致しません。")
+        if features and target.model not in (None, "auto", model):
+            raise OnHold("指定モデルと能力確認の対象が一致しません。")
         for feature in features:
             row = self.db.execute(
                 """SELECT passed FROM capability_tests WHERE name=? AND generation=? AND feature=?

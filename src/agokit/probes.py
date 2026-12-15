@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
 
-from . import hosts, wsl
+from . import hosts, models, wsl
 from .dispatch import ActivityClient, codex_notifications
 from .metering import bounded_prompt
 from .planning import fingerprint
@@ -69,7 +69,7 @@ def launch_test(target, folder):
     return argv, str(folder)
 
 
-async def probe(target, mode, mark_prompt):
+async def probe(target, mode, mark_prompt, *, requested=None):
     client = ProbeClient(None, None, None)
     with TemporaryDirectory(prefix="agokit-test-") as directory, codex_notifications():
         cwd = Path(directory).resolve()
@@ -90,9 +90,20 @@ async def probe(target, mode, mark_prompt):
                 raise ValueError("ACP バージョン不一致")
             session = await conn.new_session(cwd=remote, mcp_servers=[])
             client.external_id = session.session_id
+            result = await models.select(
+                conn, info, session, client, target, listing=mode == "models", requested=requested
+            )
+            if mode == "models":
+                return result
+            if client.usage["model"].get("mismatch"):
+                return False
             if mode == "connect":
                 return True
             text = f"Reply with only {ANSWER}"
             org, event = mark_prompt(client, text)
             response = await bounded_prompt(client, conn, text, org, event)
-            return response.stop_reason == "end_turn" and "".join(client.chunks).strip() == ANSWER
+            return (
+                not client.usage["model"].get("mismatch")
+                and response.stop_reason == "end_turn"
+                and "".join(client.chunks).strip() == ANSWER
+            )

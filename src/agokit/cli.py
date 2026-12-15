@@ -74,6 +74,15 @@ def parser():
 
     targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
     setup.register(commands, targets)
+    from .models import list_models
+
+    models = targets.add_parser("models", help="接続先のモデル一覧と設定確認")
+    models.add_argument("deployment")
+    models.add_argument("--model", help="試験セッションだけで指定を確認")
+    scope = models.add_mutually_exclusive_group()
+    scope.add_argument("--draft", action="store_true")
+    scope.add_argument("--candidate")
+    models.set_defaults(action="extension", handler=list_models)
     verify = targets.add_parser("check", help="配置と必要ツールの確認")
     verify.add_argument("deployment")
     verify.add_argument("--probe", action="store_true")

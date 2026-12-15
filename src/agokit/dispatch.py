@@ -16,7 +16,7 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from . import usage, wsl
+from . import models, usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -75,6 +75,7 @@ class ActivityClient:
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
+        models.observe(self, update)
         meta = getattr(update, "field_meta", None) or {}
         self.meter.metadata(meta.get("kiro"), self.usage)
         if isinstance(update, UsageUpdate):
@@ -117,10 +118,10 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
                 client.mode = "resume"
-                await conn.resume_session(**args)
+                session = await conn.resume_session(**args)
             elif caps.load_session:
                 client.mode = "load"
-                await conn.load_session(**args)
+                session = await conn.load_session(**args)
             else:
                 raise RestoreUnsupported(
                     "この接続先は履歴復元に未対応です。--handoff で要約を渡せます。"
@@ -131,6 +132,9 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             session = await conn.new_session(cwd=agent_cwd, mcp_servers=[])
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
+        await models.select(conn, info, session, client, deployment)
+        if client.usage["model"].get("mismatch"):
+            raise models.ModelError("送信前にモデル設定が変更されました。")
         with connect(client.org) as ledger:
             usage.verify_turn(ledger, client.session, deployment, client.check)
             if client.route:
@@ -145,6 +149,9 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
                 raise BeforeSend(str(exc)) from exc
             ledger.bind_acp(client.session, client.external_id)
         result = await bounded_prompt(client, conn, prompt, client.org, event)
+        if client.usage["model"].get("mismatch"):
+            client.chunks.clear()
+            return "model_changed"
         return result.stop_reason
 
 
@@ -244,6 +251,9 @@ async def ask(
             if state == "approval" and route:
                 with connect(org) as ledger:
                     route.verify(ledger, route_role, target)
+        except models.ModelError:
+            state, reason = "failed", "model_blocked"
+            raise
         except BeforeSend:
             state, reason = "failed", "budget_blocked"
             raise
