@@ -65,11 +65,9 @@ async def select(conn, info, session, client, target, *, listing=False, requeste
         if isinstance(v.get("value"), str)
     ]
     source = "acp" if field else None
-    shared = (
-        (getattr(info.agent_capabilities, "field_meta", None) or {})
-        .get("kiro", {})
-        .get("sharedModelPicker")
-    )
+    meta = getattr(info.agent_capabilities, "field_meta", None)
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    shared = isinstance(kiro, dict) and kiro.get("sharedModelPicker") is True
     if shared and (listing or requested is not None) and len(choices) < 2:
         try:
             more = await asyncio.to_thread(kiro_catalog, target)

@@ -74,6 +74,9 @@ def parser():
 
     targets = commands.add_parser("deployment", help="担当者の配置").add_subparsers(required=True)
     setup.register(commands, targets)
+    from . import delivery
+
+    delivery.register(targets)
     from .models import list_models
 
     models = targets.add_parser("models", help="接続先のモデル一覧と設定確認")

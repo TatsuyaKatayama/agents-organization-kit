@@ -59,7 +59,9 @@ class SetupTest(OrganizationCase):
         from agokit.probes import probe
 
         target = Mock(
-            remote=None, command=["wsl.exe", "--distribution", "Ubuntu", "--exec", "/bin/kiro"]
+            model=None,
+            remote=None,
+            command=["wsl.exe", "--distribution", "Ubuntu", "--exec", "/bin/kiro"],
         )
         conn = AsyncMock()
         conn.initialize.return_value.protocol_version = 1
