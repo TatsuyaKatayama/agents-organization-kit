@@ -15,6 +15,11 @@ class ResourceManager:
         self.db = ledger.db
         self.jobs = JobManager(ledger)
 
+    def budgets(self, check=None):
+        from .budgets import BudgetManager
+
+        return BudgetManager(self.ledger, check)
+
     def set_resource_policy(self, name, capacity):
         if not name or type(capacity) is not int or capacity < 1:
             raise ValueError("資源名と正の容量が必要です。")
