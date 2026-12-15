@@ -139,6 +139,7 @@ class BudgetManager:
         held = used = Decimal(0)
         frozen = False
         missing = 0
+        charged = {}
         for event in self.db.execute(
             "SELECT * FROM spending WHERE contract=? AND at>=? AND at<?",
             (p["contract"], p["start"], p["end"]),
@@ -149,12 +150,24 @@ class BudgetManager:
             if event["state"] in ("unknown", "breach"):
                 frozen = True
             actual = json.loads(event["actual"] or "{}")
+            charge = Decimal(
+                actual.get(p["unit"], item["reserved"] if event["state"] != "closed" else "0")
+            )
+            charged[event["project"]] = charged.get(event["project"], Decimal(0)) + charge
             if p["unit"] in actual:
                 used += Decimal(actual[p["unit"]])
             elif event["state"] != "closed":
                 held += Decimal(item["reserved"])
             else:
                 missing += 1
+        assigned = {
+            r["project"]: r["total"]
+            for r in self.db.execute("SELECT project,total FROM allocations WHERE policy=?", (key,))
+        }
+        earmarked = {
+            name: str(max(Decimal(0), Decimal(total) - charged.get(name, 0)))
+            for name, total in assigned.items()
+        }
         approved = p["normal"] or p["hard"]
         grant = None
         for g in self.db.execute(
@@ -166,6 +179,11 @@ class BudgetManager:
         return {
             **dict(p),
             "used": str(used),
+            "charged": {k: str(v) for k, v in charged.items()},
+            "allocated_remaining": earmarked,
+            "free": None
+            if approved is None
+            else str(Decimal(approved) - used - held - sum(Decimal(x) for x in earmarked.values())),
             "unreported": missing,
             "over_target": str(max(Decimal(0), used - Decimal(p["soft"])))
             if p["soft"] is not None
@@ -197,7 +215,7 @@ class BudgetManager:
             raise OnHold("適用期間内の予算がありません。")
         return [p for group in groups.values() for p in group]
 
-    def forecast(self, contract, project, needs, *, guaranteed=(), at=None):
+    def forecast(self, contract, project, needs, *, guaranteed=(), at=None, planning=False):
         names(contract, project, *needs)
         if self.db.execute(
             "SELECT 1 FROM spending WHERE contract=? AND state IN ('unknown','breach')", (contract,)
@@ -206,7 +224,11 @@ class BudgetManager:
         if not needs:
             raise ValueError("予算対象がありません。")
         at = at or now()
+        self.check_windows(contract, at)
         needs = quantities(needs)
+        plan = None if planning else self.active_plan(project)
+        if plan and contract not in plan["contracts"]:
+            raise OnHold("採用案の契約と異なります。")
         limits = {}
         warnings = []
         holds = []
@@ -215,8 +237,21 @@ class BudgetManager:
             info = self.balance(key, at)
             unit = p["unit"]
             cost = Decimal(needs[unit])
-            projected = Decimal(info["used"]) + Decimal(info["reserved"]) + cost
+            others = sum(Decimal(v) for k, v in info["allocated_remaining"].items() if k != project)
+            own = Decimal(info["charged"].get(project, "0"))
+            if planning:
+                cost = max(Decimal(0), cost - own)
+            elif project in info["allocated_remaining"]:
+                if cost > Decimal(info["allocated_remaining"][project]):
+                    holds.append(f"枠{key} 案件への再配分が必要です。")
+            elif (
+                plan and p["hard"] is not None and unit in plan["contracts"][contract]["allocation"]
+            ):
+                holds.append(f"枠{key} 新期間の配分が必要です。")
+            projected = Decimal(info["used"]) + Decimal(info["reserved"]) + cost + others
             limits[str(key)] = {"reserved": needs[unit], "unit": unit, "grant": info["grant"]}
+            if info["approved"] is not None:
+                limits[str(key)]["headroom"] = str(Decimal(info["approved"]) - projected)
             if info["frozen"]:
                 holds.append(f"枠{key} 未照合")
             if p["hard"] is not None:
@@ -338,3 +373,48 @@ class BudgetManager:
                 elif totals.get(unit, 0) is not None:
                     totals[unit] = totals.get(unit, Decimal(0)) + Decimal(values[unit])
         return {k: float(v) if v is not None else None for k, v in totals.items()}
+
+    def report_windows(self, contract, observed, expires, windows, actor, evidence):
+        """Record a trusted, complete set of provider windows without charging a project."""
+        names(contract, actor, evidence)
+        observed, expires = stamp(observed), stamp(expires)
+        if not windows or not observed <= now() < expires:
+            raise ValueError("取得時刻・有効期限・制限窓が不正です。")
+        data = {}
+        for label, (used, reset) in windows.items():
+            names(label)
+            if amount(used) > 100 or stamp(reset) <= observed:
+                raise ValueError("使用率・更新時刻が不正です。")
+            data[label] = {"used_percent": str(amount(used)), "reset": stamp(reset)}
+        require(self.check, actor, "budget_windows", (contract, observed, expires, data))
+        prior = self.last_report(contract)
+        if prior and (observed <= prior["observed"] or not prior["windows"].keys() <= data.keys()):
+            raise OnHold("古い情報または制限窓の欠落です。")
+        return self.db.execute(
+            "INSERT INTO quota_reports VALUES(NULL,?,?,?,?,?,?)",
+            (contract, observed, expires, canonical(data), actor, evidence),
+        ).lastrowid
+
+    def last_report(self, contract):
+        row = self.db.execute(
+            "SELECT * FROM quota_reports WHERE contract=? ORDER BY id DESC LIMIT 1", (contract,)
+        ).fetchone()
+        if row:
+            return dict(row) | {"windows": json.loads(row["windows"])}
+
+    def check_windows(self, contract, at):
+        report = self.last_report(contract)
+        if report:
+            if not report["observed"] <= at < report["expires"]:
+                raise OnHold("契約使用率の再確認が必要です。")
+            for key, w in report["windows"].items():
+                if at >= w["reset"] or amount(w["used_percent"]) >= 100:
+                    raise OnHold(f"契約枠 {key} は失効または枯渇しています。")
+
+    def active_plan(self, project):
+        row = self.db.execute(
+            """SELECT d.body FROM adoptions a JOIN organization_designs d
+            ON a.name=d.name AND a.revision=d.revision WHERE a.project=? ORDER BY a.id DESC LIMIT 1""",
+            (project,),
+        ).fetchone()
+        return json.loads(row[0]).get("resources") if row else None
