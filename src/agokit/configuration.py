@@ -99,7 +99,7 @@ def generate(data):
     for name, entry in spec.get("kas", {}).items():
         if (
             not isinstance(entry, dict)
-            or entry.keys() - {"agent", "executable", "host", "distribution"}
+            or entry.keys() - {"agent", "executable", "host", "distribution", "model"}
             or not isinstance(entry.get("executable"), str)
         ):
             raise ValueError("KAS の担当者と実行ファイルを確認してください。")
@@ -119,7 +119,12 @@ def generate(data):
         put(
             "deployments",
             name,
-            {"agent": validate_id(entry.get("agent")), "runtime": name, "host": host},
+            {
+                "agent": validate_id(entry.get("agent")),
+                "runtime": name,
+                "host": host,
+                **({"model": entry["model"]} if "model" in entry else {}),
+            },
         )
     by_agent = {}
     for filename, raw in data.items():

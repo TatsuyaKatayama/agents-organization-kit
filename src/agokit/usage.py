@@ -42,11 +42,11 @@ def begin(
         protected = manager.sources(old["root"])
         if handoff is None:
             if db.db.execute(
-                "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason='character_limit'",
+                "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason IN ('character_limit','model_changed')",
                 (source,),
             ).fetchone():
                 raise ValueError(
-                    "受信超過のセッションは再開できません。確認済みの要約で引き継いでください。"
+                    "受信超過またはモデル変更のセッションは再開できません。確認済みの要約で引き継いでください。"
                 )
             manager.verify(project, deployment.agent, protected)
             external = old["external_id"]

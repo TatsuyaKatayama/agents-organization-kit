@@ -67,6 +67,7 @@ class SetupService:
                 "agent": target.agent,
                 "host": target.summary()["host"],
                 "runtime": target.runtime,
+                "model": target.model,
             }
         teams = {}
         for path in sorted((candidate.root / "teams").glob("*.yaml")):

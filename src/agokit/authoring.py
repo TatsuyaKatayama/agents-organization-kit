@@ -81,7 +81,7 @@ def skill_add(org, name, instructions):
     return {"name": name, "file": f"skills/{name}/SKILL.md"}
 
 
-def deployment_add(org, name, agent, runtime, env=None):
+def deployment_add(org, name, agent, runtime, env=None, model=None):
     if agent not in org.agents:
         raise ValueError(f"未登録の担当者です: {agent}")
     from .deployment import definition
@@ -91,6 +91,11 @@ def deployment_add(org, name, agent, runtime, env=None):
         raise ValueError("ACP stdio の定義を指定してください。")
     command(spec["command"], False)
     data = {"agent": agent, "runtime": runtime, "host": "local"}
+    if model is not None:
+        from .models import validate
+
+        validate(model)
+        data["model"] = model
     if env:
         environment(org, env)
         data["environment"] = env
@@ -191,6 +196,7 @@ def register(commands, targets, teams, flows):
     r.add_argument("--command", dest="argv", nargs=argparse.REMAINDER, required=True)
     d = sub(targets, "add", deployment_add)
     d.add_argument("--agent", required=True)
+    d.add_argument("--model")
     d.add_argument("--runtime", required=True)
     d.add_argument("--environment", dest="env")
     t = sub(teams, "add", team_add)

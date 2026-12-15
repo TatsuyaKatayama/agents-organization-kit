@@ -106,13 +106,18 @@ class Deployment:
     environment: dict | None = None
     remote: dict | None = None
 
+    model: str | None = None
+
     def summary(self):
         config = vars(self).copy()
         if not self.remote:
             config.pop("remote")
+        if self.model is None:
+            config.pop("model")
         encoded = json.dumps(config, ensure_ascii=False).encode()
         return {
             "deployment": self.name,
+            "model": self.model,
             "agent": self.agent,
             "host": self.remote["name"] if self.remote else "local",
             "runtime": self.runtime,
@@ -133,7 +138,13 @@ class Deployment:
 
     @classmethod
     def load(cls, org: Organization, name: str, *, resolve=True):
-        cfg = definition(org, "deployments", name, {"agent", "host", "runtime"}, {"environment"})
+        cfg = definition(
+            org, "deployments", name, {"agent", "host", "runtime"}, {"environment", "model"}
+        )
+        if "model" in cfg:
+            from .models import validate
+
+            validate(cfg["model"])
         remote = None
         if cfg["host"] != "local":
             from .hosts import profile
@@ -173,6 +184,7 @@ class Deployment:
             skill_texts(org, agent),
             env,
             remote,
+            cfg.get("model"),
         )
 
 
