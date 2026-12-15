@@ -22,7 +22,7 @@ def definition(
     return data
 
 
-def command(value, resolve=True):
+def command(value, resolve=True, *, allow_posix=False):
     cmd = value.get("windows" if os.name == "nt" else "linux") if isinstance(value, dict) else value
     if (
         not isinstance(cmd, list)
@@ -30,6 +30,8 @@ def command(value, resolve=True):
         or not all(isinstance(arg, str) and arg.strip() and "\x00" not in arg for arg in cmd)
     ):
         raise ValueError("command は実行ファイルと引数のリストで指定してください。")
+    if allow_posix and not resolve and cmd[0].startswith("/"):
+        return cmd
     if not Path(cmd[0]).is_absolute() and Path(cmd[0]).name != cmd[0]:
         raise ValueError("実行ファイルは絶対パスまたは PATH 上の名前で指定してください。")
     if not resolve:
@@ -107,6 +109,7 @@ class Deployment:
     remote: dict | None = None
 
     model: str | None = None
+    delivery: dict | None = None
 
     def summary(self):
         config = vars(self).copy()
@@ -114,11 +117,14 @@ class Deployment:
             config.pop("remote")
         if self.model is None:
             config.pop("model")
+        if not self.delivery:
+            config.pop("delivery")
         encoded = json.dumps(config, ensure_ascii=False).encode()
         return {
             "deployment": self.name,
             "model": self.model,
             "agent": self.agent,
+            "delivery": bool(self.delivery),
             "host": self.remote["name"] if self.remote else "local",
             "runtime": self.runtime,
             "protocol": "acp",
@@ -139,7 +145,11 @@ class Deployment:
     @classmethod
     def load(cls, org: Organization, name: str, *, resolve=True):
         cfg = definition(
-            org, "deployments", name, {"agent", "host", "runtime"}, {"environment", "model"}
+            org,
+            "deployments",
+            name,
+            {"agent", "host", "runtime"},
+            {"environment", "model", "delivery", "tools"},
         )
         if "model" in cfg:
             from .models import validate
@@ -175,7 +185,7 @@ class Deployment:
         if not body:
             raise ValueError(f"{agent}: 指示の本文が必要です。")
         instructions = f"{meta.get('description', '')}\n{body}".strip()
-        return cls(
+        target = cls(
             name,
             agent,
             runtime,
@@ -186,6 +196,17 @@ class Deployment:
             remote,
             cfg.get("model"),
         )
+        if type(cfg.get("delivery", False)) is not bool or (
+            "tools" in cfg and not cfg.get("delivery")
+        ):
+            raise ValueError("tools には delivery: true が必要です。")
+        if cfg.get("delivery"):
+            from dataclasses import replace
+
+            from .delivery import describe
+
+            target = replace(target, delivery=describe(org, target, cfg.get("tools", [])))
+        return target
 
 
 def deployments(org: Organization):

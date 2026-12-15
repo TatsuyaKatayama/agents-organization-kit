@@ -97,3 +97,12 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 未実施の項目や劣化を報告し、採用を決定してから配布する。
 導入先では `agokit package show` で内容を確認してから更新する。
 既存の組織は本体更新だけで定義ファイルが自動更新されないことに注意する。
+
+## 設計済みの担当者を複数のマシンに配置する
+
+「設計通り配置して」と依頼されたら、承認済みの設計と組織定義から担当、実行先、実行基盤、モデル、ツールを照合する。先に `agokit --json agent show <担当ID>` と `agokit --json deployment hosts --draft` を使う。SSHのIPは管理PCの登録先と突き合わせ、未登録・重複・不一致なら配置を保留する。WSLは指定の配布名を使う実行基盤を確認する。認証情報を会話で受け取らない。
+
+1. 同じ担当者でも実行先ごとに配置IDを分ける。既存の配置を優先する。新規なら例として SSH は `agokit deployment add x-lan --agent x --runtime linux --host compute --delivery --tool solver`、WSL は `agokit deployment add x-wsl --agent x --runtime wsl-runtime --delivery --tool solver` を使う。固定モデルが設計にあれば --model で指定する。
+2. `agokit --json setup` で変更範囲と候補IDを確認する。各配置について `agokit deployment models <配置ID> --candidate <候補ID>`、`agokit deployment distribute <配置ID> --candidate <候補ID>` で候補と配布対象を確認する。依頼外の変更や機密情報を含めず、配布先・ファイルと適用範囲を利用者に示す。
+3. 承認範囲でのみ distribute に --apply を付けて配布し、各配置を --connect で試験する。失敗時は旧版を維持する。受付停止中に承認済み候補を setup --apply で一括適用する。
+4. `agokit --json status` の machines を確認する。期限切れ時は `agokit deployment standby <配置ID>` で再検査する。実行先別に確認結果・未確認項目を報告する。業務開始や案件の割当変更は依頼の範囲に従う。

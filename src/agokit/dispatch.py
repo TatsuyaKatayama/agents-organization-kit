@@ -133,12 +133,19 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
         await models.select(conn, info, session, client, deployment)
+        if deployment.delivery:
+            from .delivery import ensure, preflight
+
+            path = await asyncio.to_thread(preflight, client.org, deployment)
+            prompt = f"配布済み定義の参照先: {path}\n{prompt}"
         if client.usage["model"].get("mismatch"):
             raise models.ModelError("送信前にモデル設定が変更されました。")
         with connect(client.org) as ledger:
             usage.verify_turn(ledger, client.session, deployment, client.check)
             if client.route:
                 client.route.verify(ledger, client.route_role, deployment)
+            if deployment.delivery:
+                ensure(ledger, deployment, path)
             event = f"acp:{client.session}"
             project = ledger._job(client.job)["project"]
             try:
@@ -200,6 +207,10 @@ async def ask(
         org, "ask", [deployment, project, task, parent, source, handoff], token=command_id
     ):
         target = Deployment.load(org, deployment)
+        if target.delivery:
+            from .delivery import preflight
+
+            await asyncio.to_thread(preflight, org, target)
         require_environment(org, target)
         workspace = org.workspace(project)
         with connect(org) as ledger:

@@ -2,7 +2,7 @@
 
 import sqlite3
 
-VERSION = 15
+VERSION = 16
 
 UPGRADE = """
 ALTER TABLE jobs ADD COLUMN root INTEGER REFERENCES jobs;
@@ -83,6 +83,12 @@ UPDATE jobs SET revision=(SELECT count(*) FROM events WHERE events.job=jobs.id);
 
 
 STEPS = {
+    16: """
+CREATE TABLE machine_checks (
+ name TEXT PRIMARY KEY, generation INTEGER NOT NULL, path TEXT NOT NULL,
+ binary TEXT NOT NULL, at TEXT NOT NULL, error TEXT
+);
+""",
     15: """
 CREATE TABLE allocations(project TEXT REFERENCES projects,policy INTEGER REFERENCES budget_limits,total TEXT,adoption INTEGER REFERENCES adoptions,PRIMARY KEY(project,policy));
 CREATE TABLE quota_reports(id INTEGER PRIMARY KEY,contract TEXT,observed TEXT,expires TEXT,windows TEXT,actor TEXT,evidence TEXT);

@@ -3,11 +3,10 @@
 import asyncio
 import json
 import socket
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from . import probes
+from . import delivery, probes
 from .configuration import files, hashes, load_version, snapshot, verify
 from .deployment import Deployment
 from .execution import Access, OnHold
@@ -68,6 +67,7 @@ class SetupService:
                 "host": target.summary()["host"],
                 "runtime": target.runtime,
                 "model": target.model,
+                "delivery": bool(target.delivery),
             }
         teams = {}
         for path in sorted((candidate.root / "teams").glob("*.yaml")):
@@ -102,11 +102,16 @@ class SetupService:
                 if test:
                     target["test_id"] = test["id"]
                     target["tested_at"] = test["at"]
-            info["next_actions"] = [
-                f"agokit deployment test {name} --candidate {key} --connect"
-                for name, t in targets.items()
-                if t["test"] != "passed"
-            ]
+            info["next_actions"] = []
+            for name, t in targets.items():
+                if t["test"] == "passed":
+                    continue
+                if t["delivery"]:
+                    preview = f"agokit deployment distribute {name} --candidate {key}"
+                    info["next_actions"].extend([preview, preview + " --apply"])
+                info["next_actions"].append(
+                    f"agokit deployment test {name} --candidate {key} --connect"
+                )
             info["next_actions"].append(f"agokit setup --apply {key}")
             return info
 
@@ -172,6 +177,8 @@ class SetupService:
         binary = None
         detail = None
         try:
+            if target.delivery:
+                delivery.transfer(org, target)
             binary = probes.executable_hash(target)
             verify(org.root, plan["config"])
             passed = asyncio.run(probes.probe(target, mode, mark_prompt))
@@ -214,8 +221,11 @@ class SetupService:
             report = json.loads(plan["report"])
             tests = {name: _latest(ledger, key, name) for name in report["deployments"]}
         prepared = {}
+        paths = {}
         for name, test in tests.items():
             if not test or test["state"] != "passed":
+                if report["deployments"][name].get("delivery"):
+                    raise OnHold("配布対象の全配置を試験してください。")
                 continue
             target = Deployment.load(org, name)
             if (
@@ -223,6 +233,8 @@ class SetupService:
                 or probes.executable_hash(target) != test["binary"]
             ):
                 raise OnHold("試験後に実行環境が変わりました。再試験してください。")
+            if target.delivery:
+                paths[name] = delivery.transfer(org, target)
             prepared[name] = target
         with connect(org) as ledger:
             _check_idle(ledger, plan)
@@ -239,12 +251,13 @@ class SetupService:
                 ),
             )
             ledger.db.execute("DELETE FROM managed_targets")
+            ledger.db.execute("DELETE FROM machine_checks")
             for name, test in tests.items():
                 if test != _latest(ledger, key, name):
                     raise OnHold("試験結果が変更されました。")
                 if name not in prepared:
                     continue
-                if datetime.fromisoformat(test["at"]) < datetime.now(UTC) - timedelta(days=1):
+                if not delivery.fresh(test["at"]):
                     raise OnHold("配置試験から24時間を過ぎています。")
                 old = manager.latest(name)
                 manager._activate_checked(
@@ -258,6 +271,17 @@ class SetupService:
                     "INSERT INTO managed_targets VALUES (?,?,?,?)",
                     (name, plan["config"], test["revision"], test["id"]),
                 )
+                if name in paths:
+                    ledger.db.execute(
+                        "INSERT INTO machine_checks VALUES (?,?,?,?,?,NULL)",
+                        (
+                            name,
+                            manager.latest(name)["generation"],
+                            paths[name],
+                            test["binary"],
+                            test["at"],
+                        ),
+                    )
             ops.configure(plan["config"])
             ledger.db.execute(
                 "UPDATE setup_plans SET approved=?,actor='user' WHERE id=?", (now(), key)

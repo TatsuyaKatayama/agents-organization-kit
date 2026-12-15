@@ -95,13 +95,19 @@ class OperationService:
                     missing = sorted(set(members.values()) - active)
                     if missing:
                         held[team] = "未確認の配置 " + ", ".join(missing)
+                from .delivery import status as machine_status
+
                 availability = {
+                    "machines": machine_status(self.ledger),
                     "activated": sorted(active),
                     "unavailable": unavailable,
                     "held": held,
                     "ready_teams": sorted(report["teams"].keys() - held.keys()),
                 }
         actions = []
+        for name, machine in availability.get("machines", {}).items():
+            if machine["state"] != "ready":
+                actions.append(f"agokit deployment standby {name}")
         if availability.get("unavailable"):
             actions.append("未確認の配置を setup で再検査")
         if pending.get("tests"):

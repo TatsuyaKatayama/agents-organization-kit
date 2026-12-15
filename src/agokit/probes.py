@@ -60,8 +60,12 @@ def launch_test(target, folder):
         # Create only a fresh, private directory beneath the physical registered root.
         root = shlex.quote(target.remote["root"])
         argv[-1] = (
-            f'umask 077 && cd -P {root} && test "$(pwd -P)" = {root} && mkdir {shlex.quote(cwd)} && '
+            f'umask 077 && cd -P {root} && test "$(pwd -P)" = {root} && mkdir {shlex.quote(cwd)} || exit 1; '
+            + "( "
             + argv[-1]
+            + " ); rc=$?; rmdir -- "
+            + shlex.quote(cwd)
+            + ' 2>/dev/null || true; exit "$rc"'
         )
         return argv, cwd
     if wsl.distribution(argv):

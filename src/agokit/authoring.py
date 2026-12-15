@@ -58,7 +58,7 @@ def agent_add(org, name, instructions, skills):
 
 
 def runtime_add(org, name, argv):
-    command(argv, resolve=False)
+    command(argv, resolve=False, allow_posix=True)
     return config(org, "runtimes", name, {"protocol": "acp", "transport": "stdio", "command": argv})
 
 
@@ -81,7 +81,9 @@ def skill_add(org, name, instructions):
     return {"name": name, "file": f"skills/{name}/SKILL.md"}
 
 
-def deployment_add(org, name, agent, runtime, env=None, model=None):
+def deployment_add(
+    org, name, agent, runtime, env=None, model=None, delivery=False, tools=None, host="local"
+):
     if agent not in org.agents:
         raise ValueError(f"未登録の担当者です: {agent}")
     from .deployment import definition
@@ -89,8 +91,21 @@ def deployment_add(org, name, agent, runtime, env=None, model=None):
     spec = definition(org, "runtimes", runtime, {"protocol", "transport", "command"})
     if spec["protocol"] != "acp" or spec["transport"] != "stdio":
         raise ValueError("ACP stdio の定義を指定してください。")
-    command(spec["command"], False)
-    data = {"agent": agent, "runtime": runtime, "host": "local"}
+    command(spec["command"], False, allow_posix=host != "local")
+    if host != "local":
+        from .hosts import profile
+
+        profile(org, host)
+        if env or not isinstance(spec["command"], list) or not spec["command"][0].startswith("/"):
+            raise ValueError(
+                "SSH配置には現地の絶対パスを指定し、ツールは --tool で選んでください。"
+            )
+    data = {"agent": agent, "runtime": runtime, "host": host}
+    if tools and not delivery:
+        raise ValueError("--tool には --delivery が必要です。")
+    if delivery:
+        data["delivery"] = True
+        data["tools"] = [validate_id(t) for t in tools or []]
     if model is not None:
         from .models import validate
 
@@ -196,6 +211,9 @@ def register(commands, targets, teams, flows):
     r.add_argument("--command", dest="argv", nargs=argparse.REMAINDER, required=True)
     d = sub(targets, "add", deployment_add)
     d.add_argument("--agent", required=True)
+    d.add_argument("--host", default="local")
+    d.add_argument("--delivery", action="store_true")
+    d.add_argument("--tool", dest="tools", action="append")
     d.add_argument("--model")
     d.add_argument("--runtime", required=True)
     d.add_argument("--environment", dest="env")
