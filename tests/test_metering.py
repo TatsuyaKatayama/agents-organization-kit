@@ -1,0 +1,139 @@
+import asyncio
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import yaml
+from test_cli import OrganizationCase
+
+from agokit.deployment import Deployment
+from agokit.dispatch import ActivityClient
+from agokit.metering import Meter
+from agokit.organization import Organization
+from examples.add_echo import add_echo
+
+
+class MeterTests(OrganizationCase):
+    def setUp(self):
+        super().setUp()
+        add_echo(self.root)
+        self.org = Organization.load(self.root)
+        self.run_cli("project", "create", "test")
+        self.deploy = "checker-local"
+
+    def stream(self, mode="stream"):
+        cmd = [sys.executable, str(Path(__file__).with_name("session_agent.py").resolve()), mode]
+        Path("runtimes/echo.yaml").write_text(
+            yaml.safe_dump({"protocol": "acp", "transport": "stdio", "command": cmd}),
+            encoding="utf8",
+        )
+
+    def configure(self, send=2000, receive=5):
+        return self.run_cli(
+            "budget",
+            "configure",
+            self.deploy,
+            "--contract",
+            "ac",
+            "--send",
+            str(send),
+            "--receive",
+            str(receive),
+            "--reason",
+            "test",
+        )
+
+    def limit(self, unit, flag, value):
+        now = datetime.now(UTC)
+        return self.run_cli(
+            "budget",
+            "limit",
+            "ac",
+            unit,
+            "--start",
+            (now - timedelta(days=1)).isoformat(),
+            "--end",
+            (now + timedelta(days=1)).isoformat(),
+            flag,
+            str(value),
+            "--reason",
+            "test",
+        )
+
+    def ask(self, error=False):
+        return self.run_cli("ask", self.deploy, "確認", "--project", "test", error=error)
+
+    def test_send_and_receive_boundaries(self):
+        self.stream()
+        n = len(Deployment.load(self.org, self.deploy).prompt("確認"))
+        self.configure(n - 1)
+        self.assertIn("送信上限", self.ask(True))
+        self.assertEqual(self.run_cli("job", "list")[-1]["state"], "failed")
+        self.configure(n)
+        self.limit("characters", "--hard", n + 5)
+        result = self.ask()
+        self.assertEqual(result["response"], "先頭と末尾")
+        self.assertEqual(result["usage"]["characters"]["received"], 5)
+        self.assertEqual(self.run_cli("usage")["characters"], {"sent": n, "received": 5})
+        self.assertIn("厳守上限", self.ask(True))
+        self.assertEqual(self.run_cli("budget", "show")["limits"][0]["remaining"], "0")
+
+    def test_overflow_quarantine(self):
+        self.stream()
+        self.configure(receive=4)
+        self.assertIn("受信上限", self.ask(True))
+        self.assertEqual(self.run_cli("job", "list")[-1]["state"], "unknown")
+        status = self.run_cli("budget", "show")
+        self.assertEqual(status["pending"][0]["state"], "unknown")
+        self.assertIn("凍結", self.ask(True))
+        self.run_cli(
+            "budget",
+            "reconcile",
+            status["pending"][0]["id"],
+            json.dumps({"characters": 123}),
+            "--reason",
+            "test",
+        )
+        self.assertFalse(self.run_cli("budget", "show")["pending"])
+
+    def test_handoff_and_replay(self):
+        self.stream("load")
+        self.configure(receive=2000)
+        r = self.ask()
+        self.configure(send=2, receive=8)
+        args = ("session", "resume", str(r["session"]), "続き")
+        self.assertIn("送信上限", self.run_cli(*args, "--handoff", "要約", error=True))
+        restored = self.run_cli(*args)
+        self.assertEqual(restored["usage"]["characters"]["sent"], 2)
+        self.assertEqual(restored["usage"]["characters"]["received"], 8)
+
+    def test_credit_postpaid(self):
+        self.configure()
+        self.limit("credit", "--hard", 1000)
+        self.assertIn("上限保証", self.ask(True))
+
+    def test_kas_usage_and_unicode(self):
+        meter = Meter()
+        meter.limit = 3
+        chunks = []
+        meter.accept("😀", chunks)
+        meter.accept("e" + chr(769), chunks)
+        self.assertEqual(meter.received, 3)
+        meter.accept("!", chunks)
+        self.assertFalse(chunks)
+        self.assertTrue(meter.overflow.is_set())
+        c = ActivityClient(None, None, None)
+        c.previous = "agent_message_chunk"
+        c.external_id = "ext"
+        info = {
+            "credits": {"usage": 0.028904110779436155, "unit": "credit"},
+            "breakdown": {"tools": {"tokens": 5765}},
+        }
+        update = SimpleNamespace(field_meta={"kiro": info}, session_update="agent_message_chunk")
+        for _ in range(2):
+            asyncio.run(c.session_update("ext", update))
+        self.assertEqual(c.usage["credits"], "0.028904110780")
+        self.assertNotIn("tokens", c.usage)
+        self.assertEqual(c.usage["context_breakdown"]["tools"], 5765)

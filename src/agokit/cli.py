@@ -158,7 +158,10 @@ def parser():
     resume.add_argument("--handoff", help="復元の代わりに要約を渡して新規セッションを開始")
     resume.add_argument("--timeout", type=int, default=120)
     resume.set_defaults(action="resume")
-    usage = commands.add_parser("usage", help="ACPが報告したトークン数・費用")
+    from . import budget_cli
+
+    budget_cli.register(commands)
+    usage = commands.add_parser("usage", help="ACP文字数・報告されたトークン・クレジット・費用")
     usage.add_argument("--session", type=int, help="再開分を含むセッション系列")
     usage.add_argument("--agent")
     usage.add_argument("--project")
@@ -267,6 +270,10 @@ def run(args):
             if args["since"] is not None:
                 return status.get_events_since(args["since"])
             return status.get_status()
+    if action == "budget":
+        from . import budget_cli
+
+        return budget_cli.run(org, **args)
     if action == "usage":
         from .usage import report
 

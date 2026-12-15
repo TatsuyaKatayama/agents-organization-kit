@@ -150,7 +150,7 @@ class SetupService:
                 ),
             )
 
-        def mark_prompt():
+        def mark_prompt(client=None, text=None):
             with connect(self.org) as ledger:
                 verify(org.root, plan["config"])
                 if (
@@ -161,6 +161,12 @@ class SetupService:
                     != 1
                 ):
                     raise OnHold("送信予約を確認できません。")
+                if client is not None:
+                    event = f"probe:{test_id}"
+                    client.usage["characters"] = client.meter.begin(
+                        ledger, target.name, event, "@probe", text
+                    )
+                    return self.org, event
 
         binary = None
         detail = None
