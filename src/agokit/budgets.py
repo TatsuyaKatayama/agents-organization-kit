@@ -138,6 +138,7 @@ class BudgetManager:
         at = at or now()
         held = used = Decimal(0)
         frozen = False
+        missing = 0
         for event in self.db.execute(
             "SELECT * FROM spending WHERE contract=? AND at>=? AND at<?",
             (p["contract"], p["start"], p["end"]),
@@ -152,6 +153,8 @@ class BudgetManager:
                 used += Decimal(actual[p["unit"]])
             elif event["state"] != "closed":
                 held += Decimal(item["reserved"])
+            else:
+                missing += 1
         approved = p["normal"] or p["hard"]
         grant = None
         for g in self.db.execute(
@@ -163,6 +166,10 @@ class BudgetManager:
         return {
             **dict(p),
             "used": str(used),
+            "unreported": missing,
+            "over_target": str(max(Decimal(0), used - Decimal(p["soft"])))
+            if p["soft"] is not None
+            else None,
             "reserved": str(held),
             "frozen": frozen,
             "approved": approved,
@@ -192,6 +199,10 @@ class BudgetManager:
 
     def forecast(self, contract, project, needs, *, guaranteed=(), at=None):
         names(contract, project, *needs)
+        if self.db.execute(
+            "SELECT 1 FROM spending WHERE contract=? AND state IN ('unknown','breach')", (contract,)
+        ).fetchone():
+            raise OnHold("未照合の消費があるため契約を凍結中です。")
         if not needs:
             raise ValueError("予算対象がありません。")
         at = at or now()
@@ -280,6 +291,22 @@ class BudgetManager:
         row = self.event(event)
         values = quantities(actual)
         require(self.check, actor, "budget_reconcile", (event, values))
+        if (
+            event.startswith("acp:")
+            and self.db.execute(
+                "SELECT 1 FROM sessions WHERE id=? AND closed_at IS NULL", (event[4:],)
+            ).fetchone()
+        ):
+            raise OnHold("実行中の予約は照合できません。")
+        if (
+            event.startswith("probe:")
+            and self.db.execute(
+                "SELECT 1 FROM setup_tests WHERE id=? AND state='sending'", (event[6:],)
+            ).fetchone()
+        ):
+            raise OnHold("実行中の配置試験です。")
+        if event.startswith(("acp:", "probe:")) and "characters" not in values:
+            raise ValueError("文字数の照合結果が必要です。")
         if row["state"] not in ("reserved", "unknown", "breach") or any(
             Decimal(values.get(k, "-1")) != Decimal(v)
             for k, v in json.loads(row["actual"] or "{}").items()

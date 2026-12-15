@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
-from acp.schema import TextContentBlock
 
 from . import hosts, wsl
 from .dispatch import ActivityClient, codex_notifications
+from .metering import bounded_prompt
 from .planning import fingerprint
 
 ANSWER = "AGOKIT_OK"
@@ -92,9 +92,7 @@ async def probe(target, mode, mark_prompt):
             client.external_id = session.session_id
             if mode == "connect":
                 return True
-            mark_prompt()
-            response = await conn.prompt(
-                session_id=session.session_id,
-                prompt=[TextContentBlock(text=f"Reply with only {ANSWER}")],
-            )
+            text = f"Reply with only {ANSWER}"
+            org, event = mark_prompt(client, text)
+            response = await bounded_prompt(client, conn, text, org, event)
             return response.stop_reason == "end_turn" and "".join(client.chunks).strip() == ANSWER

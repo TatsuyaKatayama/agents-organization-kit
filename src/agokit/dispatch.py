@@ -20,6 +20,7 @@ from . import usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
+from .metering import BeforeSend, Meter, ResponseOverflow, bounded_prompt
 from .organization import Organization
 
 
@@ -49,6 +50,7 @@ class ActivityClient:
         self.session = session
         self.job = job
         self.external_id = None
+        self.meter = Meter()
         self.chunks = []
         self.previous = None
         self.usage = {}
@@ -73,12 +75,14 @@ class ActivityClient:
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
+        meta = getattr(update, "field_meta", None) or {}
+        self.meter.metadata(meta.get("kiro"), self.usage)
         if isinstance(update, UsageUpdate):
             self.usage["context"] = {"used": update.used, "size": update.size}
             if update.cost is not None:
                 self.usage["cost"] = update.cost.model_dump(include={"amount", "currency"})
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
-            self.chunks.append(update.content.text)
+            self.meter.accept(update.content.text, self.chunks)
         # Keep update types, never raw reasoning, tool data or response text.
         kind = update.session_update
         if kind != self.previous or not kind.endswith("_chunk"):
@@ -131,14 +135,16 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             usage.verify_turn(ledger, client.session, deployment, client.check)
             if client.route:
                 client.route.verify(ledger, client.route_role, deployment)
+            event = f"acp:{client.session}"
+            project = ledger._job(client.job)["project"]
+            try:
+                client.usage["characters"] = client.meter.begin(
+                    ledger, deployment.name, event, project, prompt
+                )
+            except ValueError as exc:
+                raise BeforeSend(str(exc)) from exc
             ledger.bind_acp(client.session, client.external_id)
-        result = await conn.prompt(
-            session_id=client.external_id, prompt=[TextContentBlock(text=prompt)]
-        )
-        if result.usage is not None:
-            client.usage["tokens"] = result.usage.model_dump(
-                exclude={"field_meta"}, exclude_none=True
-            )
+        result = await bounded_prompt(client, conn, prompt, client.org, event)
         return result.stop_reason
 
 
@@ -238,6 +244,12 @@ async def ask(
             if state == "approval" and route:
                 with connect(org) as ledger:
                     route.verify(ledger, route_role, target)
+        except BeforeSend:
+            state, reason = "failed", "budget_blocked"
+            raise
+        except ResponseOverflow:
+            state, reason = "unknown", "character_limit"
+            raise
         except wsl.WslError:
             state, reason = "failed", "wsl_workspace"
             raise

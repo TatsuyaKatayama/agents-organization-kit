@@ -41,6 +41,13 @@ def begin(
             raise ValueError("元の案件または担当者と一致しません。")
         protected = manager.sources(old["root"])
         if handoff is None:
+            if db.db.execute(
+                "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason='character_limit'",
+                (source,),
+            ).fetchone():
+                raise ValueError(
+                    "受信超過のセッションは再開できません。確認済みの要約で引き継いでください。"
+                )
             manager.verify(project, deployment.agent, protected)
             external = old["external_id"]
             root = old["root"]
@@ -140,11 +147,17 @@ def report(org, project=None, agent=None, session=None):
 
 def summarize(turns):
     totals = {}
+    credits = []
+    characters = []
     snapshots = {}
     reported = 0
     for turn in turns:
         info = json.loads(turn.pop("usage") or "{}")
         turn.update(info)
+        if "credits" in info:
+            credits.append(Decimal(info["credits"]))
+        if "characters" in info:
+            characters.append(info["characters"])
         if info.get("tokens") is not None:
             reported += 1
             for key, value in info["tokens"].items():
@@ -162,6 +175,13 @@ def summarize(turns):
         "sessions_with_cost": len({root for root, currency in snapshots}),
         "session_count": len({t["root"] for t in turns}),
         "tokens": totals or None,
+        "credits": str(sum(credits)) if credits else None,
+        "turns_with_credits": len(credits),
+        "characters": {
+            key: sum(item.get(key, 0) for item in characters) for key in ("sent", "received")
+        }
+        if characters
+        else None,
         "session_costs": {key: str(value) for key, value in costs.items()} or None,
         "turns": turns,
     }
