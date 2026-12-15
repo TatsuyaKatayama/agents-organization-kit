@@ -31,3 +31,9 @@
 ### 配布レビュー反映
 
 KASの5件を照合した。配布物の一覧ハッシュと配布先を配置版に含める。試験・適用・待機更新・送信では同じ処理で現地の版とパスを取得し、適用前に全件を再照合する。検査期限の計算と世代判定を共通化する。復元元の版と世代は既存の usage.begin で接続前に検査し、モデル変更による隔離も拒否する。作業場所は案件のまま維持し、検査した配布パスを新規・復元の業務入力へ含める。
+
+### 2026-12-16 結合試験
+
+試験用組織の checker を Windows Codex ACP 2.15.0（gpt-6.2-sol）と ubuntu_of_kiro1 の KAS v3（claude-haiku-5.5）に配置した。両方で候補取得、担当定義・review スキル・python-version ツール定義の配布、接続試験、初回世代の一括適用、standby の ready、受付の open と closed を確認した。試験データは削除済み。SSH は登録・配布一覧・起動設定の模擬試験まで。WSL直接試験で SSH や別マシンの結果を代替しない。
+
+秘書は [管理スキル](../src/agokit/templates/management.md) の手順で agent show、deployment hosts、deployment add、models、distribute、test、setup、standby、status を使う。ホスト登録と認証は管理者が事前に行う。秘書が自然文を解釈し一連の操作を完了する実機試験は未実施。
