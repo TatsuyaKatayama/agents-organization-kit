@@ -77,7 +77,12 @@ def project_team(ledger, team, project):
 
 
 def workflow_path(org: Organization, name: str) -> Path:
-    path = org.root / "workflows" / f"{validate_id(name)}.py"
+    from .compiler import published_path
+
+    path = published_path(org, validate_id(name))
+    if path:
+        return path
+    path = org.root / "workflows" / f"{name}.py"
     if not path.is_file() or not path.resolve().is_relative_to(org.root / "workflows"):
         raise ValueError(f"ワークフローがありません: {name}")
     return path
@@ -112,7 +117,7 @@ def config_version(org, team):
     return hashlib.sha256(config.encode()).hexdigest()
 
 
-def _workflow_context(ctx, name, path, job, agent, pinned):
+def _workflow_context(ctx, name, content, job, agent, pinned):
     def check(execution, operation):
         return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
 
@@ -133,7 +138,7 @@ def _workflow_context(ctx, name, path, job, agent, pinned):
         "task_refs": (ctx.route.task,) if ctx.route else (),
         "version_refs": (
             *pinned,
-            VersionRef("workflow", name, hashlib.sha256(path.read_bytes()).hexdigest()),
+            VersionRef("workflow", name, hashlib.sha256(content).hexdigest()),
         ),
     }
     if ctx.execution is not None:
@@ -273,8 +278,12 @@ async def _execute(ctx, name, task, subtask=None):
 
 
 async def _run_step(ctx, name, task, subtask):
-    path = workflow_path(ctx.org, name)
+    from .compiler import load_entry
+    from .generated import GeneratedContext
+
+    validate_id(name)
     with connect(ctx.org) as db:
+        manifest, entry, path, content = load_entry(db, ctx, name)
         agent = db._active(ctx.session)["agent"]
         scope = WorkflowManager(db).check_path(
             ctx.project,
@@ -301,9 +310,13 @@ async def _run_step(ctx, name, task, subtask):
             name, ctx.session, ctx.job, workflow=True, tasks=(ctx.route.task,) if ctx.route else ()
         )["id"]
         bind(db, job)
+        if manifest:
+            db.db.execute("""CREATE TABLE IF NOT EXISTS generated_runs(
+                job INTEGER PRIMARY KEY REFERENCES jobs, candidate TEXT NOT NULL)""")
+            db.db.execute("INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"]))
         db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
         executor, execution = _workflow_context(
-            ctx, name, path, job, db._active(ctx.session)["agent"], pinned
+            ctx, name, content, job, db._active(ctx.session)["agent"], pinned
         )
         refs = [
             *execution.version_refs,
@@ -332,13 +345,14 @@ async def _run_step(ctx, name, task, subtask):
             coordination.snapshot(db, ctx.team, job)
         db.update_job(job, ctx.session, "running")
     try:
-        entry = runpy.run_path(str(path)).get("run")
+        if manifest is None:
+            entry = runpy.run_path(str(path)).get("run")
         if not callable(entry):
             raise TypeError("async def run(ctx, task) を定義してください。")
 
         def invoke(metadata, task):
             inner = replace(ctx, job=job, stack=metadata.call_path, execution=metadata)
-            return entry(inner, task)
+            return entry(GeneratedContext(inner, manifest) if manifest else inner, task)
 
         result = await executor.execute(execution, invoke, task=task)
         if not isinstance(result, str):

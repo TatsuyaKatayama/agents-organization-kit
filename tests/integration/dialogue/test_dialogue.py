@@ -48,6 +48,39 @@ class DialogueTest(OrganizationCase):
             self.assertEqual(list(argv), [*PEER, "codex", "normal"])
         return spawn_agent_process(client, *argv, **kwargs)
 
+    def compile_route(self):
+        path = self.root / "route.yaml"
+        shutil.copyfile(HERE.parents[2] / "docs/workflow-generated.yaml", path)
+        args = ["assess", "--source", str(path), "--team", "pair"]
+        generated = self.run_cli("workflow", "generate", *args)
+        self.assertEqual(self.run_cli("job", "list"), [])
+        auth = ["--tested", generated["candidate"], "--approval", "a1", "--tests", "suite"]
+        self.run_cli("workflow", "publish", *args, *auth, "--by", "kas", error=True)
+        self.run_cli("workflow", "publish", *args, *auth, "--by", "secretary")
+        path.unlink()
+        return Path(generated["file"])
+
+    def test_generated_uses_only_selected_peers(self):
+        self.compile_route()
+        for task, expected, count in [("1", "2", 1), ("11", "15", 3)]:
+            result = self.run_cli(
+                "workflow", "run", "assess", task, "--project", "demo", "--team", "pair"
+            )
+            self.assertEqual(result["response"], expected)
+            self.assertEqual(self.run_cli("usage", "--project", "demo")["turn_count"], count)
+
+    def test_generated_tampering_and_withdrawal(self):
+        path = self.compile_route()
+        self.run_cli("workflow", "check", "assess")
+        path.write_text("raise AssertionError", encoding="utf8")
+        self.run_cli("workflow", "check", "assess", error=True)
+        args = ["workflow", "run", "assess", "1", "--project", "demo", "--team", "pair"]
+        self.run_cli(*args, error=True)
+        self.run_cli("workflow", "withdraw", "assess", "--by", "secretary")
+        (self.root / "workflows/assess.py").write_text("raise AssertionError", encoding="utf8")
+        self.run_cli(*args, error=True)
+        self.assertEqual(self.run_cli("job", "list"), [])
+
     def relay(self, error=False):
         return self.run_cli(
             "workflow", "run", "relay", "41", "--project", "demo", "--team", "pair", error=error

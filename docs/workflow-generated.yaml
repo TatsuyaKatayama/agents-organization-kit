@@ -1,0 +1,15 @@
+name: assess
+version: "1"
+start: draft
+steps:
+  draft:
+    role: kas
+    kind: work
+    contacts: [codex]
+    choices:
+      done: $end
+      consult: advice
+  advice:
+    role: codex
+    kind: consult
+    choices: {done: $end}

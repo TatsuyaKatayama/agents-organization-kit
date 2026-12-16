@@ -1,0 +1,87 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from test_cli import OrganizationCase
+
+from agokit.compiler import checked_tree, generate, publish, withdraw
+from agokit.generated import GeneratedContext
+from agokit.organization import Organization
+from agokit.workflows import workflow_path
+
+
+class CompilerTest(OrganizationCase):
+    def setUp(self):
+        super().setUp()
+        self.run_cli("agent", "add", "peer", "--instructions", "ok")
+        self.run_cli("runtime", "add", "engine", "--command", "python")
+        self.run_cli("deployment", "add", "one", "--agent", "peer", "--runtime", "engine")
+        self.run_cli("team", "add", "team", "--member", "peer=one")
+        self.org = Organization.load(self.root)
+        self.path = Path("route.yaml")
+        self.source = 'name: verify\nversion: "1"\nstart: build\nsteps:\n  build: {role: peer, kind: work, choices: {done: $end}}\n'
+        self.path.write_text(self.source, encoding="utf8")
+
+    def build(self):
+        return generate(self.org, "verify", self.path, "team")
+
+    def release(self, m):
+        return publish(
+            self.org, "verify", self.path, "team", "secretary", m["candidate"], "approval", "tests"
+        )
+
+    def test_identity_and_revisions(self):
+        first = self.build()
+        self.assertEqual(first, self.build())
+        self.release(first)
+        self.path.write_text(self.source.replace('"1"', '"2"'), encoding="utf8")
+        with self.assertRaises(ValueError):
+            self.release(first)
+        second = self.build()
+        self.release(second)
+        self.assertNotEqual(first["file"], second["file"])
+        self.assertEqual(workflow_path(self.org, "verify"), Path(second["file"]))
+        self.assertTrue(Path(first["file"]).is_file())
+        withdraw(self.org, "verify", "secretary")
+        with self.assertRaises(ValueError):
+            workflow_path(self.org, "verify")
+
+    def test_reject_unsupported_and_forbidden(self):
+        for kind in ("approval", "change", "meeting"):
+            self.path.write_text(
+                self.source.replace("kind: work", "kind: " + kind), encoding="utf8"
+            )
+            with self.assertRaises(ValueError):
+                self.build()
+        for stmt in ("import os", "open('x')", "ctx.tool('x')"):
+            with self.assertRaises(ValueError):
+                checked_tree(("async def run(ctx, task):\n    " + stmt).encode())
+
+    def test_replay_and_uncertainty(self):
+        m = self.build()
+        reply = {
+            "state": "approval",
+            "response": json.dumps({"choice": "done", "value": "answer", "reason": "test"}),
+        }
+        ctx = SimpleNamespace(
+            org=self.org,
+            execution=SimpleNamespace(attempt_id=1),
+            job=1,
+            consult=AsyncMock(return_value=reply),
+        )
+
+        def call():
+            return asyncio.run(GeneratedContext(ctx, m).consult("build", "peer", "input"))
+
+        self.assertEqual(call(), ("done", "answer"))
+        self.assertEqual(call(), ("done", "answer"))
+        self.assertEqual(ctx.consult.await_count, 1)
+        ctx.job = 2
+        ctx.consult.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            call()
+        with self.assertRaises(ValueError):
+            call()
+        self.assertEqual(ctx.consult.await_count, 2)
