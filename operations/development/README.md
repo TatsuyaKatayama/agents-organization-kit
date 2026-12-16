@@ -2,6 +2,8 @@
 
 2026-12-16 に [設計案](../../docs/開発組織案.yaml) と [役割別の指示とスキル](roles.yaml) を元に6担当を配置した。[詳細設計](../../docs/agokit開発組織の詳細設計.md) を参照。
 
+2026-12-17、[親子ワークフローの運用手順](workflows/README.md)を適用した。通常は dev-cycle から起案する。
+
 | 配置ID | 役割 | 接続試験時の設定 | 報告先 |
 |---|---|---|---|
 | codex-win | coordinator | Windows Codex ACP 既定（確認時 gpt-6.3-astra） | オーナー |
