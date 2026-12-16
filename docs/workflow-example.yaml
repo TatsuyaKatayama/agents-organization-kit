@@ -1,0 +1,29 @@
+name: development
+version: "1"
+start: implement
+steps:
+  implement:
+    role: developer
+    kind: work
+    contacts: [architect]
+    limit: 3
+    choices: {done: $end, question: consult}
+  consult:
+    role: architect
+    kind: consult
+    choices: {resolved: implement, discuss: meeting}
+  meeting:
+    role: lead
+    kind: meeting
+    handoff: [minutes]
+    choices: {unchanged: implement, proposal: decide}
+  decide:
+    role: owner
+    kind: approval
+    inputs: [minutes]
+    choices: {approved: apply, rejected: implement}
+  apply:
+    role: lead
+    kind: change
+    inputs: [approval]
+    choices: {applied: implement}
