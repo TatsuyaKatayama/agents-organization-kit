@@ -225,6 +225,15 @@ def register(commands, targets, teams, flows):
     w.add_argument("--team", required=True)
     w.add_argument("--step", dest="steps", action="append", required=True)
     sub(flows, "check", workflow_check)
+    from . import compiler
+
+    for verb, handler in [("generate", compiler.generate), ("publish", compiler.publish)]:
+        flow = sub(flows, verb, handler)
+        flow.add_argument("--source", required=True)
+        flow.add_argument("--team", required=True)
+    for field in ("by", "tested", "approval", "tests"):
+        flow.add_argument("--" + field, required=True)
+    sub(flows, "withdraw", compiler.withdraw).add_argument("--by", required=True)
     from .environments import inventory
 
     for group, folder in [(runtimes, "runtimes"), (agents, "agents"), (skills, "skills")]:

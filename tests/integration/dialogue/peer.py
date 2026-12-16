@@ -51,7 +51,15 @@ for line in sys.stdin:
         prompt = params["prompt"][0]["text"]
         if previous is None:
             assert prompt.startswith(f"# 担当 {role}\n") and "# 共有スキル number\n" in prompt
-            received = int(prompt.split("# 今回の依頼\n")[1])
+            task = prompt.split("# 今回の依頼\n")[1]
+            if task.startswith("{"):
+                request = json.loads(task)
+                answer = int(request["task"]) + (3 if codex else 1)
+                choice = "consult" if not codex and answer > 10 else "done"
+                text(json.dumps({"choice": choice, "value": str(answer), "reason": "threshold"}))
+                emit(id=req["id"], result={"stopReason": "end_turn"})
+                continue
+            received = int(task)
             history.write_text(json.dumps(received), encoding="utf-8")
             answer = received + 3 if codex else received * 2
         else:
