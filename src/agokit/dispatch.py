@@ -16,7 +16,7 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from . import models, usage, wsl
+from . import models, progress, usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -52,7 +52,7 @@ class ActivityClient:
         self.external_id = None
         self.meter = Meter()
         self.chunks = []
-        self.previous = None
+        self.deadline = None
         self.usage = {}
         self.mode = "new"
         self.restore_id = None
@@ -70,7 +70,6 @@ class ActivityClient:
     def record(self, kind):
         with connect(self.org) as ledger:
             ledger.activity(self.job, self.session, kind)
-        self.previous = kind
 
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
@@ -85,9 +84,7 @@ class ActivityClient:
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             self.meter.accept(update.content.text, self.chunks)
         # Keep update types, never raw reasoning, tool data or response text.
-        kind = update.session_update
-        if kind != self.previous or not kind.endswith("_chunk"):
-            self.record(kind)
+        self.record(update.session_update)
 
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):
@@ -154,6 +151,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
                 )
             except ValueError as exc:
                 raise BeforeSend(str(exc)) from exc
+            if client.deadline and datetime.now(UTC) >= client.deadline:
+                raise TimeoutError
             ledger.bind_acp(client.session, client.external_id)
         result = await bounded_prompt(client, conn, prompt, client.org, event)
         if client.usage["model"].get("mismatch"):
@@ -166,7 +165,9 @@ class RestoreUnsupported(ValueError):
     pass
 
 
-async def resume_session(org, source, task, timeout=120, handoff=None, *, check=None, refs=()):
+async def resume_session(
+    org, source, task, timeout=progress.DEFAULT_TIMEOUT, handoff=None, *, check=None, refs=()
+):
     with connect(org) as ledger:
         old = usage.source_info(ledger, source)
     return await ask(
@@ -188,8 +189,9 @@ async def ask(
     project: str,
     task: str,
     parent: int | None = None,
-    timeout: int = 120,
+    timeout: int = progress.DEFAULT_TIMEOUT,
     *,
+    parent_deadline=None,
     source: int | None = None,
     handoff: str | None = None,
     check=None,
@@ -199,8 +201,7 @@ async def ask(
     route_role=None,
     bridge=None,
 ):
-    if timeout < 1:
-        raise ValueError("タイムアウトは1秒以上で指定してください。")
+    progress.effective_timeout(timeout, parent_deadline, datetime.now(UTC))
     from .intake import activity, bind
 
     with activity(
@@ -231,12 +232,15 @@ async def ask(
                 refs=refs,
                 route=route,
             )
+            progress.start(ledger, job, target, route, route_role)
             bind(ledger, job)
             if bridge:
                 from .jobs import JobManager
 
                 request = JobManager(ledger).attempt(job, 1)["request_id"]
                 task = bridge.prompt(target.name, request, task)
+            now = datetime.now(UTC)
+            timeout = progress.effective_timeout(timeout, parent_deadline, now)
         client = ActivityClient(org, session, job)
         client.check = check
         client.route = route
@@ -247,10 +251,10 @@ async def ask(
             task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
         state, reason = "unknown", "interrupted"
         management = None
-        deadline = datetime.now(UTC) + timedelta(seconds=timeout)
+        deadline = client.deadline = now + timedelta(seconds=timeout)
         try:
             with codex_notifications():
-                async with asyncio.timeout(timeout):
+                async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()):
                     reason = await turn(client, target, workspace, task)
                     if reason == "end_turn" and bridge:
                         management = await bridge.handle(

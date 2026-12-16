@@ -222,6 +222,14 @@ class Ledger:
         # An activity notification is not itself a workflow state transition.
         state = self._job(job)["state"]
         if state not in FINAL:
+            if kind.endswith("_chunk"):
+                updated = self.db.execute(
+                    """UPDATE events SET at=? WHERE id=(SELECT MAX(id) FROM events WHERE job=?)
+                       AND session=? AND kind='acp' AND note=?""",
+                    (now(), job, session, kind),
+                )
+                if updated.rowcount:
+                    return
             self._record(job, session, "acp", state, note=kind)
 
     def end_acp(self, job, session, reason, state):
@@ -268,7 +276,12 @@ class Ledger:
         return dict(row)
 
     def show_job(self, job):
+        from .progress import report
+
         result = self._job(job)
+        progress = report(self, job)
+        if progress is not None:
+            result["progress"] = progress
         if self.version:
             result["attempts"] = self.rows(
                 "SELECT * FROM attempts WHERE job=? ORDER BY attempt", job

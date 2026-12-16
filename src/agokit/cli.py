@@ -13,6 +13,7 @@ import yaml
 from .deployment import Deployment, deployments
 from .ledger import STATES, connect, read_only
 from .organization import Organization, initialize
+from .progress import DEFAULT_TIMEOUT
 
 
 def parser():
@@ -100,7 +101,9 @@ def parser():
     ask.add_argument("--project", required=True)
     ask.add_argument("--parent", type=int)
     ask.add_argument("--command-id")
-    ask.add_argument("--timeout", type=int, default=120, help="待ち時間の上限（秒）")
+    ask.add_argument(
+        "--timeout", type=int, default=DEFAULT_TIMEOUT, help="待ち時間の上限（秒、既定600）"
+    )
     ask.set_defaults(action="ask")
 
     teams = commands.add_parser("team", help="チーム構成と権限").add_subparsers(required=True)
@@ -168,7 +171,7 @@ def parser():
     resume.add_argument("source", type=int)
     resume.add_argument("task")
     resume.add_argument("--handoff", help="復元の代わりに要約を渡して新規セッションを開始")
-    resume.add_argument("--timeout", type=int, default=120)
+    resume.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT)
     resume.set_defaults(action="resume")
     from . import budget_cli
 
