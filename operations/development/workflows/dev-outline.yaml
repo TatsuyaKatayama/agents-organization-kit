@@ -1,0 +1,10 @@
+name: dev-outline
+version: '1'
+start: outline
+steps:
+  outline:
+    role: architect
+    kind: work
+    limit: 1
+    choices:
+      submit: $end
