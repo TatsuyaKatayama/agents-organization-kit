@@ -5,6 +5,7 @@ import logging
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
 from acp.exceptions import RequestError
@@ -53,6 +54,8 @@ class ActivityClient:
         self.meter = Meter()
         self.chunks = []
         self.deadline = None
+        self.previous = None
+        self.last_sample = monotonic()
         self.usage = {}
         self.mode = "new"
         self.restore_id = None
@@ -70,6 +73,8 @@ class ActivityClient:
     def record(self, kind):
         with connect(self.org) as ledger:
             ledger.activity(self.job, self.session, kind)
+        self.previous = kind
+        self.last_sample = monotonic()
 
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
@@ -84,7 +89,14 @@ class ActivityClient:
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
             self.meter.accept(update.content.text, self.chunks)
         # Keep update types, never raw reasoning, tool data or response text.
-        self.record(update.session_update)
+        # Sample a continuous stream without a database transaction per token.
+        kind = update.session_update
+        if (
+            kind != self.previous
+            or not kind.endswith("_chunk")
+            or monotonic() - self.last_sample >= 1
+        ):
+            self.record(kind)
 
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):

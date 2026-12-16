@@ -2,6 +2,7 @@
 
 import json
 import sys
+import time
 
 
 def emit(message):
@@ -32,6 +33,7 @@ def main():
                 "load": {"loadSession": True},
                 "none": {},
                 "stream": {},
+                "slow": {"sessionCapabilities": {"resume": {}}},
                 "cancel": {},
             }
             result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
@@ -47,6 +49,9 @@ def main():
             message = req["params"]["prompt"][0]["text"]
             if resumed and "# 担当" in message:
                 raise ValueError("duplicate instructions")
+            if mode == "slow" and not resumed:
+                text("partial")
+                time.sleep(4)
             if mode == "cancel":
                 text("partial")
                 emit({"id": req["id"], "result": {"stopReason": "cancelled"}})

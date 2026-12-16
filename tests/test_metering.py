@@ -204,3 +204,49 @@ class MeterTests(OrganizationCase):
             "test",
         )
         self.assertIn("weekly", self.ask(True))
+
+    def test_timeout_recovery(self):
+        self.stream("slow")
+        self.configure(receive=200)
+        self.assertIn(
+            "時間切れ",
+            self.run_cli(
+                "ask", self.deploy, "確認", "--project", "test", "--timeout", "1", error=True
+            ),
+        )
+        job = self.run_cli("job", "list")[-1]
+        sid = self.run_cli("session", "list")[-1]["id"]
+        self.assertEqual(job["state"], "unknown")
+        self.assertIn("凍結", self.ask(True))
+        pending = self.run_cli("budget", "show")["pending"][0]
+        minimum = json.loads(pending["details"])["minimum"]
+        self.run_cli(
+            "budget",
+            "reconcile",
+            pending["id"],
+            json.dumps(minimum),
+            "--reason",
+            "mock sent partial only",
+        )
+        info = self.run_cli("job", "show", str(job["id"]))
+        self.assertEqual(info["progress"]["stop_reason"], "timeout")
+        self.assertEqual(info["state"], "unknown")
+        from agokit.jobs import JobManager
+        from agokit.ledger import connect
+
+        with connect(self.org) as ledger:
+            params = {
+                "attempt": 1,
+                "revision": info["revision"],
+                "command_id": "verify",
+                "action": "reconcile",
+                "actor": self.org.secretary,
+                "outcome": "cancelled",
+                "evidence": "mock process terminated",
+            }
+            manager = JobManager(ledger)
+            for _ in range(2):
+                self.assertEqual(manager.transition(job["id"], **params)["state"], "cancelled")
+        reply = self.run_cli("session", "resume", str(sid), "続き")
+        self.assertEqual(reply["response"], "restored")
+        self.assertEqual(reply["source"], sid)
