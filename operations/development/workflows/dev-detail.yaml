@@ -1,0 +1,10 @@
+name: dev-detail
+version: '1'
+start: detail
+steps:
+  detail:
+    role: architect
+    kind: work
+    limit: 1
+    choices:
+      submit: $end

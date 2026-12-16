@@ -1,0 +1,11 @@
+name: dev-detail-review
+version: '1'
+start: detail-review
+steps:
+  detail-review:
+    role: reviewer
+    kind: work
+    limit: 1
+    choices:
+      pass: $end
+      revise: $end
