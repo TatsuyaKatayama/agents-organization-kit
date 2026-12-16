@@ -1,0 +1,15 @@
+# 開発組織専用。build_cycle.py で信頼済みの親Python手順へ変換する。
+name: dev-cycle
+version: '1'
+team: development
+proposer: coordinator
+task: scope
+max_rounds: 3
+outline: [dev-outline, dev-outline-review]
+owner: {task: owner-gate, actor: owner, require: [sha256, evidence]}
+detail: [dev-detail, dev-detail-review]
+split: dev-split
+handoff: [implement, test, acceptance, spec, trace]
+artifacts: {register: author, verify: coordinator, forward: reviewer}
+audit: dev-audit
+finish: {actor: coordinator, require: [integrate, push, learn]}

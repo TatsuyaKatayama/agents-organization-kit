@@ -1,20 +1,38 @@
-# 管理改善の概要設計依頼
+# 開発組織の親子ワークフロー
 
-開発組織Aの development チームに対する2つの手順。製品側で追加の権限は付与しない。各手順は [YAMLの公開手順](../../../docs/YAMLワークフロー運用.md) に従って生成・検査・公開する。採用済みの案件 agokit では統括が run_workflow に役割 coordinator、タスクID、現行の権限判定を渡して起案する。
+通常の開発依頼は [dev-cycle.yaml](dev-cycle.yaml) から生成した親を1回起案する。開発統括が担当し、同じ親ジョブの下に公開済みの6種類の子を作る。レビューは毎回新しいセッションとする。
 
-| 手順 | タスクID | 依頼先 | 回答 |
-|---|---|---|---|
-| [dev-outline](dev-outline.yaml) | outline | architect | submit で概要案を提出 |
-| [dev-outline-review](dev-outline-review.yaml) | outline-review | reviewer | pass でオーナーに提示可、revise で差戻し |
+```mermaid
+flowchart TD
+    A[親 dev-cycle] --> B[dev-outline]
+    B --> C[dev-outline-review]
+    C -->|revise| B
+    C -->|pass| D{オーナー承認待ち}
+    D -->|差戻し| B
+    D -->|承認| E[dev-detail]
+    E --> F[dev-detail-review]
+    F -->|revise| E
+    F -->|pass| G[dev-split]
+    G --> H[実装班の実装・試験・検収と仕様・RTMの確認待ち]
+    H --> I[dev-audit]
+    I -->|revise| H
+    I -->|pass| J[統括による統合・Pushと振り返りの記録待ち]
+    J --> K[親の最終検収]
+```
 
-両手順とも応答は choice・reason・value を含むJSON一個とし、value に本文を入れる。判断値は generated_steps の response に保存される。各工程の呼出しは1回まで。
+## 配置と起案
 
-## 統括の引渡し操作
+1. 子を[標準の変換手順](../../../docs/YAMLワークフロー運用.md)で生成、試験、公開する。子のタスクIDは名前から dev- を除いたもの。子だけを単独で起動する場合は復旧等の理由と親IDを記録する。
+2. 親は開発組織専用の [build_cycle.build(org)](build_cycle.py) で [Pythonひな形](cycle_template.py) にYAMLの条件と子の公開版IDを埋め込む。返された文字列を組織の workflows/dev-cycle.py に保存する。管理スキル、統括定義と合わせて候補差分、配布、接続試験、適用を確認する。子の更新時は親も再生成する。
+3. Windows統括が対象版、共有範囲、予算残高、配置、受付の開始を確認する。リポジトリ直下で対話端末から `.venv/Scripts/python -X utf8 operations/development/start_cycle.py 指示書.md` を実行する。指示書は設計・レビュー担当に共有可能な内容に限る。既存の案件 agokit、採用案A、development チームの coordinator、タスク scope を使う。
+4. 親は担当と権限を工程ごとに再確認し、各子の提出回答を試行別に response.json として実作者で登録する。受領とオーナーの設計承認を区別する。概要・詳細・監査はそれぞれ最大3回。上限到達、権限や版の不一致、形式不備では停止する。
 
-1. 採用版・配置・契約残高・受付状態を確認する。指示書に対象版、対象範囲、除外事項を記録し、dev-outline を起動する。
-2. 設計子ジョブの回答を同じ試行の出力先に保存し、台帳に作成者・版・ハッシュを登録する。子ジョブの受領と、親の設計案に対する判断を分ける。
-3. 設計成果物のIDを artifacts に指定して dev-outline-review を新しいセッションで起動する。対象文書のハッシュ、RTM、該当コード、統括の補足がある場合はその版も渡す。
-4. revise の場合は指摘を原資料と照合し、改訂版を作成して再レビューする。回答が不正な場合は結果不明のまま再送せず、子の送信結果・消費・実際の回答を確認してから親を照合する。
-5. pass はレビュー完了を意味する。統括は対象版と指摘対応をオーナーに示し、明示承認まで詳細設計以降を開始しない。
+## 統括の端末での待機と再開
 
-タスク間の引渡し、差戻し、オーナーへの提示は統括が仲介する。今回の手順には実装・Git操作・自動決裁を含めない。
+同じプロセスを維持する。親が waiting の間は次のACP送信を行わない。表示される parent と target を管理表で確認し、target.sha256 と一致する sha256、choice、evidence（根拠）を含むJSONを1行で入力する。必須項目は空でない文字列。入力は統括の記録であり、オーナー本人の認証機能は持たない。担当者の回答を端末入力に流用しない。
+
+- owner-gate ではレビュー結果と対象版をオーナーへ提示する。本人の明示回答を得て approve または revise を記録する。ハッシュは提示した概要の response.json が対象。
+- handoff では実装責任者へ分担を渡し、実装班の別手順で作成した実装と試験の成果物を受け取る。成果物名は cycle-親ID-implement と cycle-親ID-test、再提出時は版を更新する。実作者 implementer と tester の完了済み成果物IDを implement と test に指定する。acceptance に実装責任者の検収記録、spec に仕様版、trace にRTM、evidence に監査担当が読める差分・試験結果と省略範囲を入れ submit とする。監査にはこれらの記録とマニフェストを渡す。原本の自動転送はしない。
+- finish では監査合格を確認した統括がWindowsでマージ・Pushし、振り返りを行う。integrate、push、learn に各証跡を記録し complete とする。親が approval になったら統括が最終検収し workflow decide で閉じる。
+
+実装班の指揮、Git操作、振り返りは統括が実行・確認する。親プロセス終了後の自動復帰はない。停止時はジョブ、実行先、消費、受付と管理表の証跡を照合し、重複送信を防ぐ。
