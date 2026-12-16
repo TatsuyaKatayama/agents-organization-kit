@@ -64,7 +64,7 @@ class RouteEngine:
                 (name, version, source, digest, approval),
             )
 
-    def start(self, name, job):
+    def start(self, name, job, actor):
         with self.db as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
@@ -72,6 +72,13 @@ class RouteEngine:
             ).fetchone()
             if not row or not row["active"]:
                 raise OnHold("公開版なし")
+            self.require(actor, "start", name, row["version"], job)
+            if (
+                not isinstance(job, str)
+                or not job.strip()
+                or db.execute("SELECT 1 FROM runs WHERE id=?", (job,)).fetchone()
+            ):
+                raise OnHold("業務IDが空または使用済みです")
             spec = validate(row["source"], self.roles)
             db.execute(
                 "INSERT INTO runs VALUES(?,?,?,?,1)", (job, name, row["version"], spec["start"])
@@ -90,7 +97,7 @@ class RouteEngine:
         self.require(actor, "read", job, row["step"])
         if "limit" in step:
             count = self.db.execute(
-                "SELECT count(*) FROM events WHERE run=? AND json_extract(payload,'$.request[2]')=?",
+                "SELECT count(*) FROM events WHERE run=? AND json_type(payload,'$.choice') IS NOT NULL AND json_extract(payload,'$.request[2]')=?",
                 (job, row["step"]),
             ).fetchone()[0]
             if count >= step["limit"]:

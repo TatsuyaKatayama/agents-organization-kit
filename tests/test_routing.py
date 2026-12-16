@@ -17,7 +17,7 @@ class RoutingTest(unittest.TestCase):
         self.path = Path(tmp.name) / "routes.db"
         self.reopen()
         self.publish(SOURCE)
-        self.engine.start("development", "job")
+        self.engine.start("development", "job", "lead")
 
     def check(self, actor, op, *args):
         if op == "publish":
@@ -100,7 +100,7 @@ class RoutingTest(unittest.TestCase):
         with self.assertRaises(OnHold):
             self.publish(source + "\n", key)
         self.publish(source, key)
-        e.start("development", "new")
+        e.start("development", "new", "lead")
         for job, version in [("job", "1"), ("new", "2")]:
             self.assertEqual(e.actions(job, "developer")["request"][1], version)
         e.suspend("development", "1", "owner")
@@ -139,3 +139,17 @@ class RoutingTest(unittest.TestCase):
         request = self.engine.actions("job", "architect")["request"]
         with self.assertRaises(OnHold):
             self.engine.decide("architect", request, "resolved", "answer", "   ")
+
+    def test_start_guard(self):
+        with self.assertRaises(PermissionError):
+            self.engine.start("development", "other", "visitor")
+        with self.assertRaises(OnHold):
+            self.engine.start("development", "job", "lead")
+
+    def test_unsent_does_not_exhaust_limit(self):
+        for _ in range(3):
+            request = self.engine.actions("job", "developer")["request"]
+            with self.assertRaises(TimeoutError):
+                self.engine.dispatch("job", "developer", lambda view: self.fail_send())
+            self.engine.confirm_unsent("developer", request, "receipt")
+        self.send("developer", "done")
