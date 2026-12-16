@@ -349,6 +349,8 @@ agokit workflow check inspect
 （例 `--step "@inspect"`）を使います。生成した Python は前工程の回答を次の工程へ渡し、
 子ジョブの決裁を人または秘書に残します。構文検査では実行時の挙動や安全性は判定できません。
 
+分岐や反復を含む手順は [YAMLから生成・公開](docs/YAMLワークフロー運用.md)できます。公開したPythonも既存の `agokit workflow run` で実行します。[定義例](docs/workflow-generated.yaml)を参照してください。
+
 ## チームと入れ子のワークフロー
 
 上のデモを作成した組織で、以下を試せます。以前のバージョンで作成したデモには新しい定義が
