@@ -4,6 +4,8 @@
 
 2026-12-17、[親子ワークフローの運用手順](workflows/README.md)を適用した。通常は dev-cycle から起案する。
 
+2026-12-17、A案の版2で独立監査の設定を minimax-m2.5 から claude-haiku-5.5 に試験変更。試験担当と同じモデルを使うが、担当者、配置、セッション、ツール権限と成果物の独立性検査は従来どおり分離する。
+
 | 配置ID | 役割 | 接続試験時の設定 | 報告先 |
 |---|---|---|---|
 | codex-win | coordinator | Windows Codex ACP 既定（確認時 gpt-6.3-astra） | オーナー |
@@ -11,7 +13,7 @@
 | kas-lead | lead、acceptance | claude-sonnet-5.5 | coordinator |
 | kas-implementer | implementer | qwen3-coder-next | lead |
 | kas-tester | tester | claude-haiku-5.5 | lead |
-| kas-reviewer | reviewer | minimax-m2.5 | coordinator |
+| kas-reviewer | reviewer | claude-haiku-5.5 | coordinator |
 
 ## 保存先と確認手順
 
@@ -46,3 +48,17 @@ ACPは通常 timeout を省略する。agokit --json job show <子ジョブID> �
 時間切れの場合は実行先の終了記録と契約の消費明細を確認する。budget reconcile は消費だけを確定する。単発ACPの結果は [復旧試験](../../tests/test_metering.py) と同じ JobManager.transition の reconcile で証拠と操作IDを指定して照合する。job control は手動ジョブ用。親ワークフローの照合には workflow reconcile を使う。未確定なら処理を保留し、取消確認後は未完の部分だけを session resume で依頼する。
 
 管理対象の組織では、ジョブを照合しても受付記録が unknown のまま残ることがある。status で対象の呼出しIDを照合し、確定した結果に応じて agokit reconcile <呼出しID> --outcome failed --evidence <根拠> を実行する。成功確認時は succeeded とする。ジョブ・消費・受付のすべてを確認してから再開または配置変更する。
+
+## 監査モデルの比較（2026-12-17）
+
+JSON形式不備となった過去の3件について、台帳の依頼本文が当時の入力ハッシュと一致することを確認。現行の監査担当に同じ本文を新規ACPセッションで各1回ずつ送り、MiniMaxからHaikuの順で比較した。両モデルの送信文字数は各25,112字。過去のJ40・48は付加指示を含む送信量が今回と異なる。業務の再決裁には使用していない。
+
+| 元の依頼 | MiniMax M2.5のジョブと消費 | Haiku 5.5のジョブと消費 |
+|---|---:|---:|
+| J40 概要 | J82　0.08584 | J85　0.03230 |
+| J48 詳細 | J83　0.06467 | J86　0.01768 |
+| J65 実装監査 | J84　0.16043 | J87　0.02687 |
+| 合計クレジット | 0.31094 | 0.07685 |
+| セッション所要時間合計 | 55.22秒 | 54.35秒 |
+
+両方で3件ともJSON契約を満たし、判定本文も空でなかった。今回のHaiku消費は約75.3%低かった。過去の違反を再現できず、モデルと業務のどちらに起因するかは未確定。MiniMaxは3件とも差戻し、Haikuは詳細だけ差戻し。品質の同等性は未確認。ACPの設定読戻しを確認した。実行モデルの独立した通知とトークン総数は取得できなかった。原回答は組織側 .agokit/reviewer-ab に保管する。

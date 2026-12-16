@@ -24,7 +24,7 @@ roles:
   acceptance: {agent: lead, approver: true, tasks: [implement]}
   implementer: {agent: implementer, model: qwen3-coder-next, tasks: [implement]}
   tester: {agent: tester, model: claude-haiku-5.5, tasks: [test]}
-  reviewer: {agent: reviewer, model: minimax-m2.5, verify: true, tasks: [outline-review, detail-review, audit]}
+  reviewer: {agent: reviewer, model: claude-haiku-5.5, verify: true, tasks: [outline-review, detail-review, audit]}
 independent:
   - [reviewer, coordinator]
   - [reviewer, architect]
