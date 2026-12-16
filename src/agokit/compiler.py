@@ -36,6 +36,7 @@ def candidate(org, name, source, team):
         raise ValueError("YAMLの手順名が一致しません")
     if (org.root / "workflows" / f"{name}.py").exists():
         raise ValueError("既存のPythonと同名です")
+    children = {}
     for key, step in spec["steps"].items():
         if step["kind"] not in ("work", "consult", "order"):
             raise ValueError(f"専用処理が未接続です: {key}")
@@ -44,7 +45,8 @@ def candidate(org, name, source, team):
 
             if key.lower() == name.lower():
                 raise ValueError("自己委任できません")
-            workflow_check(org, key)
+            child = workflow_check(org, key)
+            children[key] = digest(Path(child["file"]).read_bytes())
     output = emit(spec)
     tree = checked_tree(output)
     functions = [node for node in tree.body if node.name != "run"]
@@ -61,6 +63,7 @@ def candidate(org, name, source, team):
         "generator": GENERATOR,
         "runtime": sys.implementation.cache_tag,
         "lines": lines,
+        "children": children,
         "contracts": {
             k: {"options": list(v["choices"]), **{x: y for x, y in v.items() if x != "choices"}}
             for k, v in spec["steps"].items()

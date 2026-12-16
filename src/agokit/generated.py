@@ -34,6 +34,11 @@ class GeneratedContext:
         contract = self.manifest["contracts"][step]
         if role != contract["role"] or delegate != (contract["kind"] == "order"):
             raise ValueError("工程の契約違反")
+        if delegate:
+            from .workflows import workflow_path
+
+            if digest(workflow_path(ctx.org, step).read_bytes()) != self.manifest["children"][step]:
+                raise ValueError("承認後に委任先の手順が変更されています")
         self.sequence += 1
         key = (ctx.job, ctx.execution.attempt_id, self.sequence)
         payload = json.dumps(

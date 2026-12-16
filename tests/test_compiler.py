@@ -85,3 +85,36 @@ class CompilerTest(OrganizationCase):
         with self.assertRaises(ValueError):
             call()
         self.assertEqual(ctx.consult.await_count, 2)
+
+    def test_order_pins_child(self):
+        self.path.write_text(self.source.replace("kind: work", "kind: order"), encoding="utf8")
+        with self.assertRaises(ValueError):
+            self.build()
+        child = self.root / "workflows/build.py"
+        child.write_text("async def run(ctx, task): return task", encoding="utf8")
+        m = self.build()
+        self.release(m)
+        child.write_text("async def run(ctx, task): return 'other'", encoding="utf8")
+        ctx = SimpleNamespace(org=self.org, run=AsyncMock())
+        with self.assertRaises(ValueError):
+            asyncio.run(GeneratedContext(ctx, m).run("build", "peer", "task"))
+        ctx.run.assert_not_called()
+
+    def test_wrong_choice_and_missing_evidence(self):
+        self.path.write_text(
+            self.source.replace("kind: work", "kind: work, handoff: [proof]"), encoding="utf8"
+        )
+        m = self.build()
+        for job, choice in enumerate(["done", "unexpected"], 1):
+            data = {"choice": choice, "reason": "test", "value": "output"}
+            if choice == "unexpected":
+                data["evidence"] = {"proof": "ref"}
+            reply = {"state": "approval", "response": json.dumps(data)}
+            ctx = SimpleNamespace(
+                org=self.org,
+                execution=SimpleNamespace(attempt_id=1),
+                job=job,
+                consult=AsyncMock(return_value=reply),
+            )
+            with self.assertRaises(ValueError):
+                asyncio.run(GeneratedContext(ctx, m).consult("build", "peer", "task"))
