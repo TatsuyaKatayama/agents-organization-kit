@@ -1,0 +1,10 @@
+name: dev-split
+version: '1'
+start: split
+steps:
+  split:
+    role: lead
+    kind: work
+    limit: 1
+    choices:
+      submit: $end

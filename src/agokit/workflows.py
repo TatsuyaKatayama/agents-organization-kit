@@ -16,6 +16,7 @@ from .ledger import connect, read_only
 from .mediation import WorkflowManager
 from .organization import Organization, validate_id
 from .permissions import PermissionManager
+from .progress import DEFAULT_TIMEOUT
 
 
 @dataclass(frozen=True)
@@ -183,7 +184,15 @@ class Context:
             )
 
     async def consult(
-        self, role, question, timeout=120, *, source=None, refs=(), check=None, bridge=None
+        self,
+        role,
+        question,
+        timeout=DEFAULT_TIMEOUT,
+        *,
+        source=None,
+        refs=(),
+        check=None,
+        bridge=None,
     ):
         current = self._current()
         coordination.allow(current, "consult", self.role, role)
@@ -214,6 +223,7 @@ class Context:
             self.project,
             question,
             parent=self.job,
+            parent_deadline=self.execution.deadline if self.execution else None,
             timeout=timeout,
             source=source,
             refs=refs,

@@ -268,7 +268,12 @@ class Ledger:
         return dict(row)
 
     def show_job(self, job):
+        from .progress import report
+
         result = self._job(job)
+        progress = report(self, job)
+        if progress is not None:
+            result["progress"] = progress
         if self.version:
             result["attempts"] = self.rows(
                 "SELECT * FROM attempts WHERE job=? ORDER BY attempt", job
