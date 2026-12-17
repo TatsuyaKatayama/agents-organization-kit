@@ -12,6 +12,8 @@ from operations.development.workflows import cycle_template as cycle
 class CycleTest(unittest.TestCase):
     def setUp(self):
         folder = Path(cycle.__file__).parent
+        self.enterContext(patch.object(cycle.cp, "recall", return_value=None))
+        self.enterContext(patch.object(cycle.cp, "remember"))
         self.plan = yaml.safe_load((folder / "dev-cycle.yaml").read_text(encoding="utf8"))
         self.enterContext(patch.object(cycle, "PLAN", self.plan))
         self.ctx = SimpleNamespace(
@@ -67,7 +69,8 @@ class CycleTest(unittest.TestCase):
         with (
             patch.object(cycle, "step", child),
             patch.object(cycle, "gate", return_value={"choice": "revise", "evidence": "fix"}),
-            self.assertRaisesRegex(ValueError, "差戻し上限"),
+            patch.object(cycle.cp, "park", side_effect=cycle.cp.Parked),
+            self.assertRaises(cycle.cp.Parked),
         ):
             asyncio.run(cycle.run(self.ctx, "task"))
         self.assertEqual(child.await_count, 6)
@@ -82,6 +85,7 @@ class CycleTest(unittest.TestCase):
         from unittest.mock import MagicMock
 
         ctx = MagicMock()
+        ctx.cursor = {}
         ctx.job = 8
         ctx.execution.request_id = "workflow-8"
         valid = {"choice": "approve", "sha256": "current", "evidence": "owner message"}
@@ -110,3 +114,24 @@ class CycleTest(unittest.TestCase):
             ["wait", "resolve"],
         )
         ctx.note.assert_called_once()
+
+    def test_terminal_closed_keeps_wait(self):
+        from unittest.mock import MagicMock
+
+        ctx = MagicMock(cursor={}, job=8)
+        with (
+            patch.object(cycle, "connect"),
+            patch.object(cycle, "JobManager") as jobs,
+            patch.object(cycle, "ask_local", side_effect=EOFError),
+            patch.object(cycle.cp, "save") as save,
+            patch.object(cycle.cp, "transition") as state,
+            self.assertRaises(cycle.cp.Parked),
+        ):
+            cycle.gate(ctx, "owner-gate", {"sha256": "current"}, ["evidence"], ["approve"])
+        self.assertEqual(
+            [c.kwargs["action"] for c in jobs.return_value.transition.call_args_list], ["wait"]
+        )
+        self.assertEqual(state.call_args.args[2], "suspend")
+        self.assertEqual(
+            save.call_args.args[2]["id"], jobs.return_value.transition.call_args.kwargs["target"]
+        )
