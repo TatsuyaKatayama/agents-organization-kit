@@ -1,0 +1,25 @@
+name: verify
+version: "1"
+start: discuss
+steps:
+  discuss:
+    role: alpha
+    kind: meeting
+    choices: {send: sign, escalate: sign}
+    policy:
+      members: [alpha, beta, gamma]
+      initiator: beta
+      chair: secretary
+      topic: review
+      materials: [public]
+      seconds: 300
+      mode: consensus
+      approval_required: true
+      allow_combined: true
+      quorum: 2
+      routes: {concluded: [send, escalate], failed: [escalate], expired: [escalate]}
+  sign:
+    role: secretary
+    kind: approval
+    policy: {owner_reserved: true, seconds: 300}
+    choices: {approved: $end, rejected: $end, returned: $end, expired: $end}

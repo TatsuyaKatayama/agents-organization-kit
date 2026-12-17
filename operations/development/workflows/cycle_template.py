@@ -5,6 +5,7 @@ import json
 from dataclasses import replace
 from uuid import uuid4
 
+from agokit import checkpoints as cp
 from agokit.artifacts import ArtifactManager, WorkspaceManager
 from agokit.compiler import release
 from agokit.designs import ProjectRoute
@@ -87,7 +88,18 @@ def collect(ctx, job, stage, role):
     }
 
 
+def position(ctx, kind, value):
+    ctx.cursor["index"] = ctx.cursor.get("index", 0) + 1
+    sha = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    return f"{kind}:{ctx.cursor['index']}:{sha}"
+
+
 async def step(ctx, name, task, inputs=()):
+    key = position(ctx, "step", [name, task, inputs])
+    prior = cp.recall(ctx, key)
+    if prior:
+        return prior
+    cp.boundary(ctx, "pause:" + key)
     stage = name.removeprefix("dev-")
     route = route_for(ctx, stage, [item["artifact"] for item in inputs])
     with read_only(ctx.org) as db:
@@ -107,8 +119,15 @@ async def step(ctx, name, task, inputs=()):
         },
         ensure_ascii=False,
     )
-    reply = await replace(ctx, route=route).run(name, prompt)
-    return collect(ctx, reply["job"], stage, role)
+    child_key = "child:" + key
+    reply = await replace(ctx, route=route).run(name, prompt, resume=cp.recall(ctx, child_key))
+    if reply["state"] in ("waiting", "suspended"):
+        cp.park(ctx, {"kind": "child", "key": child_key, "child": reply["job"]})
+    result = collect(ctx, reply["job"], stage, role)
+    with connect(ctx.org) as db:
+        cp.remember(db, ctx.job, key, result)
+    cp.boundary(ctx, "after:" + key)
+    return result
 
 
 def ask_local(packet):
@@ -117,7 +136,11 @@ def ask_local(packet):
 
 
 def gate(ctx, label, item, fields, choices):
-    target = f"{label}:{item['sha256']}"
+    key = position(ctx, "gate", [label, item, fields, choices])
+    prior = cp.recall(ctx, key)
+    if prior:
+        return prior
+    target = f"{label}:{item['sha256']}:{uuid4().hex}"
 
     def transition(action, **kwargs):
         with connect(ctx.org) as db:
@@ -149,6 +172,23 @@ def gate(ctx, label, item, fields, choices):
                 )
             except json.JSONDecodeError:
                 continue
+            except (EOFError, KeyboardInterrupt):
+                data = {"choice": "pause"}
+            if isinstance(data, dict) and data.get("choice") == "pause":
+                with connect(ctx.org) as db:
+                    cp.save(
+                        db,
+                        ctx.job,
+                        {
+                            "kind": "pause",
+                            "key": "pause:" + target,
+                            "reason": "user_input",
+                            "id": target,
+                        },
+                    )
+                    cp.transition(db, ctx.job, "suspend", ctx.role, stopped=True)
+                raise cp.Parked
+
             if (
                 isinstance(data, dict)
                 and data.get("sha256") == item["sha256"]
@@ -156,6 +196,8 @@ def gate(ctx, label, item, fields, choices):
                 and all(isinstance(data.get(k), str) and data[k].strip() for k in fields)
             ):
                 break
+    except cp.Parked:
+        raise
     except BaseException:
         transition("resolve", request_id=ctx.execution.request_id, outcome="met")
         ctx.note("端末入力中断。承認なし。自動再送禁止")
@@ -172,13 +214,26 @@ def gate(ctx, label, item, fields, choices):
             ensure_ascii=False,
         )
     )
+    with connect(ctx.org) as db:
+        cp.remember(db, ctx.job, key, data)
     return data
+
+
+def rounds(ctx, label):
+    index = 0
+    while True:
+        if index >= PLAN["max_rounds"]:
+            key = f"limit:{label}:{index}"
+            if not cp.recall(ctx, key):
+                cp.park(ctx, {"kind": "limit", "key": key})
+        index += 1
+        yield index
 
 
 async def design(ctx, key, task, inputs=()):
     draft, review = PLAN[key]
     feedback = ""
-    for _ in range(PLAN["max_rounds"]):
+    for _ in rounds(ctx, key):
         item = await step(ctx, draft, task + feedback, inputs)
         verdict = await step(ctx, review, "独立評価。" + task, [item])
         if verdict["choice"] == "revise":
@@ -198,7 +253,6 @@ async def design(ctx, key, task, inputs=()):
                 feedback = json.dumps([item, decision["evidence"]], ensure_ascii=False)
                 continue
         return item
-    raise ValueError("設計差戻し上限")
 
 
 def handoff(ctx, item):
@@ -240,7 +294,7 @@ async def run(ctx, task):
     outline = await design(ctx, "outline", task)
     detail = await design(ctx, "detail", task, [outline])
     split = await step(ctx, PLAN["split"], task, [detail])
-    for _ in range(PLAN["max_rounds"]):
+    for _ in rounds(ctx, "audit"):
         inputs, records = handoff(ctx, split)
         audit = await step(
             ctx,
@@ -256,4 +310,3 @@ async def run(ctx, task):
             )
             return json.dumps({k: done[k] for k in PLAN["finish"]["require"]}, ensure_ascii=False)
         split = {**split, "review": audit}
-    raise ValueError("監査差戻し上限")

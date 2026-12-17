@@ -15,6 +15,8 @@ def main():
     args = argparse.ArgumentParser()
     args.add_argument("brief", type=Path)
     args.add_argument("--organization", type=Path, default=Path("../agokit-development"))
+    args.add_argument("--resume", type=int)
+    args.add_argument("--release", default="")
     options = args.parse_args()
     org = Organization.load(options.organization)
     if not org.home or org.name != "agokit-development":
@@ -50,6 +52,8 @@ def main():
             role="coordinator",
             task_id="scope",
             check=policy,
+            resume=options.resume,
+            release=options.release,
         )
     )
     print(result)

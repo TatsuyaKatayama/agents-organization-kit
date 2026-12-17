@@ -48,6 +48,9 @@ class FakeCtx:
         self.replies = {k: list(v) for k, v in replies.items()}
         self.calls = []
 
+    async def extend(self, index):
+        raise ValueError("step limit")
+
     async def consult(self, step, role, text):
         return self._reply("consult", step, role, text)
 

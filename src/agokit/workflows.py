@@ -6,7 +6,7 @@ import runpy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import coordination
+from . import checkpoints, coordination
 from .deployment import Deployment, definition
 from .designs import ProjectRoute, require_route
 from .dispatch import ask
@@ -166,6 +166,9 @@ class Context:
     execution: ExecutionContext | None = None
     route: ProjectRoute | None = None
 
+    release: str = ""
+    cursor: dict = field(default_factory=dict, compare=False)
+
     def _current(self):
         return _current_team(self.org, self.execution) if self.execution else self.team
 
@@ -233,16 +236,23 @@ class Context:
             bridge=bridge,
         )
 
-    async def run(self, name, task, *, role=None, subtask=None):
+    def gate(self, key, contract, text):
+        from .workflow_gate import enter
+
+        return enter(self, key, contract, text)
+
+    async def run(self, name, task, *, role=None, subtask=None, resume=None):
         current = self._current()
         if role is None or role == self.role:
-            return await _execute(self, name, task, subtask)
+            return await _execute(self, name, task, subtask, resume, self.release)
         coordination.allow(current, "delegate", self.role, role)
         agent = self.team.agent(self.org, role)
         with connect(self.org) as db:
             sid = db.open_session(self.project, agent)["id"]
         try:
-            return await _execute(replace(self, role=role, session=sid), name, task, subtask)
+            return await _execute(
+                replace(self, role=role, session=sid), name, task, subtask, resume, self.release
+            )
         finally:
             with connect(self.org) as db:
                 db.close_session(sid)
@@ -278,16 +288,16 @@ class Context:
 decide = coordination.vote
 
 
-async def _execute(ctx, name, task, subtask=None):
+async def _execute(ctx, name, task, subtask=None, resume=None, release=""):
     from .intake import activity
 
     with activity(
         ctx.org, "workflow", [ctx.project, ctx.role, ctx.team.name, ctx.job, name, task, subtask]
     ):
-        return await _run_step(ctx, name, task, subtask)
+        return await _run_step(ctx, name, task, subtask, resume, release)
 
 
-async def _run_step(ctx, name, task, subtask):
+async def _run_step(ctx, name, task, subtask, resume=None, release=""):
     from .compiler import load_entry
     from .generated import GeneratedContext
 
@@ -316,43 +326,78 @@ async def _run_step(ctx, name, task, subtask):
             ctx.route.verify_approver(db, ctx.team)
         if ctx.route and ctx.role != "secretary":
             ctx.route.verify(db, ctx.role, Deployment.load(ctx.org, ctx.team.members[ctx.role]))
-        job = db.create_job(
-            name, ctx.session, ctx.job, workflow=True, tasks=(ctx.route.task,) if ctx.route else ()
-        )["id"]
-        bind(db, job)
-        if manifest:
-            db.db.execute("""CREATE TABLE IF NOT EXISTS generated_runs(
-                job INTEGER PRIMARY KEY REFERENCES jobs, candidate TEXT NOT NULL)""")
-            db.db.execute("INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"]))
-        db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
-        executor, execution = _workflow_context(
-            ctx, name, content, job, db._active(ctx.session)["agent"], pinned
-        )
-        refs = [
-            *execution.version_refs,
-            VersionRef("config", ctx.team.name, execution.config_version),
-            VersionRef("input", name, hashlib.sha256(task.encode()).hexdigest()),
-        ]
-        if execution.deployment_ref:
-            refs.append(execution.deployment_ref)
-        VersionManager(db).capture_snapshot(job, execution.attempt_id, refs)
-        db.db.execute(
-            "UPDATE attempts SET call_path=? WHERE job=? AND attempt=?",
-            (json.dumps(execution.call_path), job, execution.attempt_id),
-        )
-        db.db.execute(
-            "INSERT INTO workflow_runs VALUES (?,?,?,?,?,?)",
-            (
-                job,
+        job = (
+            resume
+            if resume is not None
+            else db.create_job(
                 name,
-                ctx.team.name,
-                ctx.role,
-                ctx.team.approver,
-                ctx.team.agent(ctx.org, ctx.team.approver),
-            ),
+                ctx.session,
+                ctx.job,
+                workflow=True,
+                tasks=(ctx.route.task,) if ctx.route else (),
+            )["id"]
         )
-        if ctx.job is None:
-            coordination.snapshot(db, ctx.team, job)
+        bind(db, job)
+        checkpoints.schema(db.db)
+        identity = {
+            "name": name,
+            "team": ctx.team.name,
+            "project": ctx.project,
+            "role": ctx.role,
+            "parent": ctx.job,
+            "scope": scope,
+            "agent": agent,
+            "config": config_version(ctx.org, ctx.team),
+            "version": hashlib.sha256(content).hexdigest(),
+            "candidate": manifest["candidate"] if manifest else None,
+            "task": hashlib.sha256(task.encode()).hexdigest(),
+            "refs": repr(pinned),
+            "deployment": repr(_deployment(ctx.org, ctx.team, ctx.role)),
+        }
+        if resume is not None:
+            checkpoints.restore(db, job, identity, release)
+            db.attach(job, ctx.session)
+            executor, execution = _workflow_context(ctx, name, content, job, agent, pinned)
+        else:
+            db.db.execute(
+                "INSERT INTO workflow_boundaries(job,identity) VALUES(?,?)",
+                (job, json.dumps(identity)),
+            )
+            if manifest:
+                db.db.execute("""CREATE TABLE IF NOT EXISTS generated_runs(
+                    job INTEGER PRIMARY KEY REFERENCES jobs, candidate TEXT NOT NULL)""")
+                db.db.execute(
+                    "INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"])
+                )
+            db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
+            executor, execution = _workflow_context(
+                ctx, name, content, job, db._active(ctx.session)["agent"], pinned
+            )
+            refs = [
+                *execution.version_refs,
+                VersionRef("config", ctx.team.name, execution.config_version),
+                VersionRef("input", name, hashlib.sha256(task.encode()).hexdigest()),
+            ]
+            if execution.deployment_ref:
+                refs.append(execution.deployment_ref)
+            VersionManager(db).capture_snapshot(job, execution.attempt_id, refs)
+            db.db.execute(
+                "UPDATE attempts SET call_path=? WHERE job=? AND attempt=?",
+                (json.dumps(execution.call_path), job, execution.attempt_id),
+            )
+            db.db.execute(
+                "INSERT INTO workflow_runs VALUES (?,?,?,?,?,?)",
+                (
+                    job,
+                    name,
+                    ctx.team.name,
+                    ctx.role,
+                    ctx.team.approver,
+                    ctx.team.agent(ctx.org, ctx.team.approver),
+                ),
+            )
+            if ctx.job is None:
+                coordination.snapshot(db, ctx.team, job)
         db.update_job(job, ctx.session, "running")
     try:
         if manifest is None:
@@ -361,7 +406,14 @@ async def _run_step(ctx, name, task, subtask):
             raise TypeError("async def run(ctx, task) を定義してください。")
 
         def invoke(metadata, task):
-            inner = replace(ctx, job=job, stack=metadata.call_path, execution=metadata)
+            inner = replace(
+                ctx,
+                job=job,
+                stack=metadata.call_path,
+                execution=metadata,
+                release=release,
+                cursor={},
+            )
             return entry(GeneratedContext(inner, manifest) if manifest else inner, task)
 
         result = await executor.execute(execution, invoke, task=task)
@@ -373,6 +425,15 @@ async def _run_step(ctx, name, task, subtask):
             if ctx.route:
                 ctx.route.verify_approver(db, ctx.team)
             db.update_job(job, ctx.session, "approval")
+    except checkpoints.Parked:
+        with connect(ctx.org) as db:
+            event = json.loads(checkpoints.get(db, job)["pending"])
+            return {
+                "job": job,
+                "state": "suspended" if db._job(job)["state"] == "suspended" else "waiting",
+                "response": event["kind"],
+                "event": event["id"],
+            }
     except BaseException as exc:
         with connect(ctx.org) as db:
             state = "unknown" if db.has_open_children(job) else "failed"
@@ -395,6 +456,8 @@ async def run_workflow(
     check=None,
     artifacts=(),
     purpose="execute",
+    resume=None,
+    release="",
 ):
     group = Team.load(org, team)
     if role not in group.proposers:
@@ -410,7 +473,11 @@ async def run_workflow(
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
         return await _execute(
-            Context(org, group, project, role, sid, None, (), route=route), name, task
+            Context(org, group, project, role, sid, None, (), route=route),
+            name,
+            task,
+            resume=resume,
+            release=release,
         )
     finally:
         with connect(org) as db:

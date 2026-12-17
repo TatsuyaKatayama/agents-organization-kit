@@ -122,6 +122,11 @@ def parser():
     start.add_argument("--project", required=True)
     start.add_argument("--team", required=True)
     start.add_argument("--by", dest="role", default="secretary")
+    from .gate_tools import register
+
+    register(flows)
+    start.add_argument("--resume", type=int)
+    start.add_argument("--release", default="")
     start.set_defaults(action="workflow")
     review = flows.add_parser("decide", help="成果を確認して採否を記録")
     review.add_argument("job", type=int)
