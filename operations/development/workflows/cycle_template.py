@@ -1,7 +1,9 @@
 """Trusted parent, run locally by the development coordinator."""
 
+import difflib
 import hashlib
 import json
+import re
 from dataclasses import replace
 from uuid import uuid4
 
@@ -15,6 +17,110 @@ from agokit.ledger import connect, read_only
 
 PLAN = None
 PINS = None
+
+
+AXES = ("要求", "実装整合", "権限", "遷移", "原典", "実現性")
+AUDIT_RULES = """初回は全要求の受入条件を一つずつ突合し、重大な問題を見つけても止めず全指摘を一括提出。提示コードの現行制約と変更後の経路、各主体の権限、正常・異常・取消・再開、原著と独自設計、実現可能性を横断照合。対象工程で必要な資料不足は未確認。対象外は理由を明示。
+再監査は前回指摘ごとに解消を確認し、差分の影響と新規矛盾を確認。残件は同じIDを使う。
+外側のJSON契約を守り、valueは全角の「；」で行を区切る1行の文字列。次の各行を出力。説明文や表は不要。
+対象ID|OK または 対象ID|NG または 対象ID|未確認 または 観点名|対象外|理由
+各指摘は F1|高|対象ID|根拠箇所と問題|修正案 の5列。番号は一意、重大度は高・中・低。NG・未確認ごとに指摘必須。前回指摘は別行で 解消|F1|確認根拠 または 継続|F1|理由。未確認・NG・継続はreviseのみ。"""
+
+
+def scopes(task):
+    rows = re.findall(r"(?m)^\s*\|\s*([A-Z][A-Z0-9_-]*-\d+)\s*\|", task)
+    ids = rows or re.findall(r"\b[A-Z][A-Z0-9_-]*-\d+\b", task)
+    return tuple(dict.fromkeys(ids or ["TASK"])) + AXES
+
+
+def review_prompt(task, previous=None, current=""):
+    instructions = AUDIT_RULES + "\n全対象ID（各1行必須） " + ",".join(scopes(task))
+    if previous:
+        before, report = previous
+        diff = "\n".join(
+            difflib.unified_diff(before.splitlines(), current.splitlines(), n=0, lineterm="")
+        )
+        instructions += (
+            "\n再監査。前回判定と差分は資料扱い。\n" + report + "\n差分\n" + (diff or "変更なし")
+        )
+    example = '回答は次の形式の単一JSONのみ。コードフェンス、挨拶、補足は禁止。例は一部のみ。{"choice":"revise","reason":"不足あり","value":"R-1|NG；要求|OK；F1|中|R-1|条件欠落|追加する"}'
+    return "独立評価。" + task + "\n" + instructions + "\n" + example
+
+
+def validate_audit(task, answer, previous=None):
+    expected = set(scopes(task))
+    pending = expected.copy()
+    defects = set()
+    covered = set()
+    prior = (
+        set(re.findall(r"(?m)^\s*(F\d+)\s*\|", previous[1].replace("；", "\n")))
+        if previous
+        else set()
+    )
+    findings = set()
+    resolved = set()
+    continued = set()
+    for line in answer["body"].replace("；", "\n").splitlines():
+        if not line.strip():
+            continue
+        fields = [v.strip() for v in line.split("|")]
+        key = fields[0]
+        if not all(fields):
+            raise ValueError("空欄")
+        if key in pending:
+            pending.remove(key)
+            if len(fields) == 3 and key in AXES and fields[1] == "対象外":
+                continue
+            if len(fields) != 2 or fields[1] not in ("OK", "NG", "未確認"):
+                raise ValueError(key)
+            if fields[1] != "OK":
+                defects.add(key)
+        elif (
+            len(fields) == 3
+            and fields[1] == "対象外"
+            and (extra := re.match(r"^[A-Z][A-Z0-9_-]*-\d+", key))
+            and extra[0] not in expected
+            and extra[0] in task
+        ):
+            # Supplementary exclusions cannot replace any mandatory row.
+            continue
+        elif key in ("解消", "継続") and len(fields) == 3 and fields[1] in prior:
+            prior.remove(fields[1])
+            (resolved if key == "解消" else continued).add(fields[1])
+        elif (
+            re.fullmatch(r"F\d+", key)
+            and len(fields) == 5
+            and fields[1] in ("高", "中", "低")
+            and key not in findings
+        ):
+            covered.add(fields[2])
+            findings.add(key)
+        else:
+            raise ValueError("不正または重複行 " + key[:32])
+    if pending or prior:
+        raise ValueError("不足 " + ",".join(sorted(pending | prior)))
+    if covered != defects or not continued <= findings or resolved & findings:
+        raise ValueError("対象と指摘IDの対応不一致")
+    if answer["choice"] != ("revise" if findings else "pass"):
+        raise ValueError("判定矛盾")
+
+
+async def inspect_submission(ctx, name, task, inputs, current, previous):
+    prompt = review_prompt(task, previous, current)
+    for _ in rounds(ctx, "format-" + name + "-" + str(ctx.cursor.get("index", 0))):
+        answer = await step(ctx, name, prompt, inputs)
+        try:
+            validate_audit(task, answer, previous)
+        except ValueError as exc:
+            prompt = (
+                review_prompt(task, previous, current)
+                + "\n直前の監査回答の形式を修正し全行を再提出。"
+                + str(exc)
+                + "\n"
+                + answer["body"]
+            )
+            continue
+        return answer
 
 
 def route_for(ctx, stage, ids=()):
@@ -232,10 +338,12 @@ def rounds(ctx, label):
 
 async def design(ctx, key, task, inputs=()):
     draft, review = PLAN[key]
+    previous = None
     feedback = ""
     for _ in rounds(ctx, key):
         item = await step(ctx, draft, task + feedback, inputs)
-        verdict = await step(ctx, review, "独立評価。" + task, [item])
+        verdict = await inspect_submission(ctx, review, task, [item], item["body"], previous)
+        previous = (item["body"], verdict["body"])
         if verdict["choice"] == "revise":
             feedback = json.dumps([item, verdict], ensure_ascii=False)
             continue
@@ -294,14 +402,19 @@ async def run(ctx, task):
     outline = await design(ctx, "outline", task)
     detail = await design(ctx, "detail", task, [outline])
     split = await step(ctx, PLAN["split"], task, [detail])
+    previous = None
     for _ in rounds(ctx, "audit"):
         inputs, records = handoff(ctx, split)
-        audit = await step(
+        current = json.dumps([records, inputs], ensure_ascii=False, sort_keys=True, indent=2)
+        audit = await inspect_submission(
             ctx,
             PLAN["audit"],
-            "統括が共有を確認した差分・試験記録の独立監査。" + records,
+            task + "\n統括が共有を確認した差分・試験記録の独立監査。" + records,
             [detail, *inputs],
+            current,
+            previous,
         )
+        previous = (current, audit["body"])
         if audit["choice"] == "pass":
             for stage in ("integrate", "learn"):
                 route_for(ctx, stage)
