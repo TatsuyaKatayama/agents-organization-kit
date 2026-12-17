@@ -14,10 +14,12 @@ class CycleTest(unittest.TestCase):
         folder = Path(cycle.__file__).parent
         self.enterContext(patch.object(cycle.cp, "recall", return_value=None))
         self.enterContext(patch.object(cycle.cp, "remember"))
+        self.enterContext(patch.object(cycle, "validate_audit"))
         self.plan = yaml.safe_load((folder / "dev-cycle.yaml").read_text(encoding="utf8"))
         self.enterContext(patch.object(cycle, "PLAN", self.plan))
         self.ctx = SimpleNamespace(
             job=8,
+            cursor={},
             execution=SimpleNamespace(root_job_id=8),
             role="coordinator",
             team=SimpleNamespace(name="development"),
@@ -32,7 +34,7 @@ class CycleTest(unittest.TestCase):
         async def child(ctx, name, *args):
             events.append(name)
             choice = next(choices) if name.endswith(("review", "audit")) else "submit"
-            return {"choice": choice, "sha256": "abc"}
+            return {"choice": choice, "sha256": "abc", "body": "data"}
 
         def gate(ctx, label, *args):
             events.append(label)
@@ -65,7 +67,7 @@ class CycleTest(unittest.TestCase):
         )
 
     def test_stop_on_owner_rework(self):
-        child = AsyncMock(return_value={"choice": "pass"})
+        child = AsyncMock(return_value={"choice": "pass", "body": "data"})
         with (
             patch.object(cycle, "step", child),
             patch.object(cycle, "gate", return_value={"choice": "revise", "evidence": "fix"}),
@@ -135,3 +137,70 @@ class CycleTest(unittest.TestCase):
         self.assertEqual(
             save.call_args.args[2]["id"], jobs.return_value.transition.call_args.kwargs["target"]
         )
+
+
+class AuditTest(unittest.TestCase):
+    task = "| ROUTE-05 | first |\n| ROUTE-08 | second |"
+
+    def setUp(self):
+        self.good = "；".join(k + "|OK" for k in cycle.scopes(self.task))
+        self.bad = self.good.replace("05|OK", "05|NG") + "；F1|高|ROUTE-05|根拠|修正"
+
+    def test_coverage(self):
+        self.assertEqual(cycle.scopes(self.task), ("ROUTE-05", "ROUTE-08", *cycle.AXES))
+        cycle.validate_audit(self.task, {"choice": "pass", "body": self.good})
+        cycle.validate_audit(self.task, {"choice": "revise", "body": self.bad})
+        for body in [
+            self.bad,
+            self.good.split("；", 1)[1],
+            self.good + "；要求|OK",
+            self.good.replace("05|OK", "05|未確認"),
+            self.good.replace("05|OK", "05|対象外|理由"),
+        ]:
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                cycle.validate_audit(self.task, {"choice": "pass", "body": body})
+
+    def test_recheck(self):
+        prior = ("前版", self.bad)
+        prompt = cycle.review_prompt(self.task, prior, "新版")
+        for value in ("-前版", "+新版", self.bad):
+            self.assertIn(value, prompt)
+        with self.assertRaises(ValueError):
+            cycle.validate_audit(self.task, {"choice": "pass", "body": self.good}, prior)
+        cycle.validate_audit(
+            self.task, {"choice": "pass", "body": self.good + "；解消|F1|確認"}, prior
+        )
+        cycle.validate_audit(
+            self.task, {"choice": "revise", "body": self.bad + "；継続|F1|未修正"}, prior
+        )
+
+    def test_missing_coverage_goes_back_to_reviewer(self):
+        ctx = SimpleNamespace(cursor={})
+        replies = AsyncMock(
+            side_effect=[
+                {"choice": "pass", "body": "要求|OK"},
+                {"choice": "pass", "body": self.good},
+            ]
+        )
+        with patch.object(cycle, "step", replies), patch.object(cycle, "PLAN", {"max_rounds": 3}):
+            answer = asyncio.run(
+                cycle.inspect_submission(ctx, "dev-outline-review", self.task, [], "初稿", None)
+            )
+        self.assertEqual(answer["body"], self.good)
+        self.assertEqual(
+            [item.args[1] for item in replies.await_args_list], ["dev-outline-review"] * 2
+        )
+        self.assertIn("不足", replies.await_args_list[1].args[2])
+
+    def test_exclusion_cannot_replace_mandatory_target(self):
+        task = self.task + "\n参考 ROUTE-10"
+        supplemental = "；ROUTE-10変更適用|対象外|別件"
+        cycle.validate_audit(task, {"choice": "pass", "body": self.good + supplemental})
+        with self.assertRaises(ValueError):
+            cycle.validate_audit(
+                task,
+                {
+                    "choice": "pass",
+                    "body": self.good.replace("ROUTE-05|OK", "ROUTE-05|対象外|別件") + supplemental,
+                },
+            )
