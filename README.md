@@ -27,6 +27,8 @@ git clone --branch v0.1.0 https://github.com/TatsuyaKatayama/agents-organization
 cd agents-organization-kit
 ```
 
+既存の機能を探すときは[機能カタログ](docs/機能カタログ.md)、組み合わせて業務を作るときは[ワークフロー構築ガイド](docs/ワークフロー構築ガイド.md)をご覧ください。
+
 ## 開発版で組織を起動・終了する
 
 `develop` を取得した管理 PC で Python 3.11 以上の仮想環境を有効にし、リポジトリ直下で `python -m pip install -e .` を実行します。以下は PowerShell の例です。受付管理は組織ごとに選べます。従来の `agokit init` だけで作った組織は単発運用を続けられます。
