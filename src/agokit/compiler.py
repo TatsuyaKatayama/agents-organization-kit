@@ -31,13 +31,18 @@ def candidate(org, name, source, team):
 
     group = Team.load(org, team)
     raw = Path(source).read_bytes()
-    spec = validate(raw.decode("utf-8-sig"), set(group.members))
+    spec = validate(raw.decode("utf-8-sig"), set(group.members) | {"secretary"})
     if validate_id(name) != spec["name"]:
         raise ValueError("YAMLの手順名が一致しません")
     if (org.root / "workflows" / f"{name}.py").exists():
         raise ValueError("既存のPythonと同名です")
     children = {}
     for key, step in spec["steps"].items():
+        if step["kind"] in ("meeting", "approval") and "policy" in step:
+            from .workflow_gate import assignments
+
+            assignments(org, group, step)
+            continue
         if step["kind"] not in ("work", "consult", "order"):
             raise ValueError(f"専用処理が未接続です: {key}")
         if step["kind"] == "order":
@@ -226,7 +231,7 @@ def checked_tree(data):
         if isinstance(node, ast.Attribute) and not (
             isinstance(node.value, ast.Name)
             and node.value.id == "ctx"
-            and node.attr in {"consult", "run"}
+            and node.attr in {"consult", "run", "extend"}
         ):
             raise ValueError("禁止された属性")
         if isinstance(node, ast.Call) and not (

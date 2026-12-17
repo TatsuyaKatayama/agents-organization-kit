@@ -74,7 +74,7 @@ def validate(source: str, roles: set[str]) -> dict:
             raise DefinitionError(f"Step '{name}' missing required keys: {step_missing}")
 
         # Check step unknown keys
-        step_allowed = step_required | {"inputs", "handoff", "contacts", "limit"}
+        step_allowed = step_required | {"inputs", "handoff", "contacts", "limit", "policy"}
         step_unknown = set(step.keys()) - step_allowed
         if step_unknown:
             raise DefinitionError(f"Step '{name}' has unknown keys: {step_unknown}")
@@ -115,6 +115,13 @@ def validate(source: str, roles: set[str]) -> dict:
             raise DefinitionError("contacts")
         if type(step.get("limit", 1)) is not int or step.get("limit", 1) < 1:
             raise DefinitionError("limit")
+        if "policy" in step:
+            from .workflow_gate import validate_policy
+
+            try:
+                validate_policy(step, roles, steps)
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise DefinitionError(f"invalid policy {name}") from exc
     # Check reachability from start
     start = data["start"]
     if start not in steps:

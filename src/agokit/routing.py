@@ -106,7 +106,17 @@ class RouteEngine:
 
     def actions(self, job, actor):
         row, step = self._current(job, actor)
-        return dict(step, request=[job, row["version"], row["step"], row["attempt"]])
+        visible = {k: v for k, v in step.items() if k != "policy"}
+        if "contacts" in visible:
+            visible["contacts"] = [
+                role
+                for role in visible["contacts"]
+                if self.check(actor, "consult", job, role) is True
+            ]
+        return dict(
+            visible,
+            request=[job, row["version"], row["step"], row["attempt"]],
+        )
 
     def decide(self, actor, request, choice, reason, evidence=None):
         job, version, current, attempt = request
@@ -117,6 +127,8 @@ class RouteEngine:
                 raise OnHold("古い判断要求")
             if not isinstance(reason, str) or not reason.strip() or choice not in step["choices"]:
                 raise OnHold("判断値または理由が不正です")
+            if "policy" in step:
+                raise OnHold("生成済み手順から実行してください")
             kind = step["kind"]
             target = step["choices"][choice]
             if (step.get("inputs") or step.get("handoff") or kind != "work") and (

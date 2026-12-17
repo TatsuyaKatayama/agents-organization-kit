@@ -30,7 +30,7 @@ def emit(spec):
         )
         block = ast.parse(f"""if step == {i}:
     if {counter} <= 0:
-        raise ValueError('step limit')
+        extension = await ctx.extend({i})
     {counter} -= 1
     choice, task = await _step_{i}(ctx, task)
 """).body[0]
