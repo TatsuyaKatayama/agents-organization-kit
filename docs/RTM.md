@@ -28,7 +28,8 @@
 | [判断による経路変更](rtm/判断による経路変更.md) | 21 | 1 | 19 | 1 | 0 | 0 |
 | [機能発見と再利用](rtm/機能発見と再利用.md) | 10 | 10 | 0 | 0 | 0 | 0 |
 | [遠隔初期構築と共有](rtm/遠隔初期構築と共有.md) | 8 | 0 | 7 | 1 | 0 | 0 |
-| **合計** | **376** | **112** | **186** | **74** | **1** | **3** |
+| [ユーザー層の分離と組織単位](rtm/ユーザー層の分離.md) | 4 | 0 | 3 | 1 | 0 | 0 |
+| **合計** | **380** | **112** | **189** | **75** | **1** | **3** |
 
 行数には同じ機能の部品、利用手順、受入条件を含む。合計から製品の完成率は算出しない。各行のIDでリポジトリ内を検索すると依存先と利用元を往復できる。
 
@@ -113,6 +114,8 @@ for f in (root / "rtm").glob("*.md"):
         if not line.startswith("| ") or line.startswith("| ID "):
             continue
         key, *cells = (x.strip() for x in line.strip("|").split("|"))
+        if not re.fullmatch(r"[A-Z][A-Z0-9_-]*[0-9]+", key):
+            continue
         assert key not in rows, key
         rows[key] = cells
 
@@ -149,7 +152,8 @@ for k, v in rows.items():
     if re.fullmatch(r"[SWP]\d+", k):
         for dep in v[4 if k.startswith("S") else 3].split():
             assert dep in rows, (k, dep)
-print(len(rows), Counter(v[2] if re.fullmatch(r"[TSWP]\d+",k) else v[3] for k,v in rows.items()))
+states = {"実装", "部分", "未実装", "未検証", "対象外"}
+print(len(rows), Counter(next(c for c in reversed(v) if c in states) for v in rows.values()))
 ```
 
 </details>
