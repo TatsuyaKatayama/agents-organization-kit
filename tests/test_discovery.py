@@ -17,7 +17,8 @@ class DiscoveryTest(fixtures.OrganizationCase):
         super().setUp()
         self.run_cli("project", "create", "test")
         self.run_cli("runtime", "add", "engine", "--command", "python")
-        self.run_cli("agent", "add", "alpha", "--instructions", "ok")
+        self.run_cli("skill", "add", "verify", "--instructions", "review")
+        self.run_cli("agent", "add", "alpha", "--skill", "verify", "--instructions", "ok")
         self.run_cli("deployment", "add", "alpha", "--agent", "alpha", "--runtime", "engine")
         self.run_cli("team", "add", "team", "--member", "alpha=alpha")
         self.org = fixtures.Organization.load(self.root)
@@ -274,6 +275,26 @@ class DiscoveryTest(fixtures.OrganizationCase):
         self.assertFalse(self.service.allowed(self.ctx, "meeting", ref))
         interact(self.org, start["job"], "secretary", "request", start["event"], "ok")
         self.assertFalse(self.service.allowed(self.ctx, "request_approval", ref))
+
+    def test_assigned_skill(self):
+        from agokit.workflows import Team, _deployment
+
+        agent, ref = _deployment(self.org, Team.load(self.org, "team"), "alpha")
+        token = self.draft(name="verify", kind="skill", excerpt="", readers=["alpha", "secretary"])
+        self.run_pub(token, self.approve(token))
+        actor = replace(self.ctx, executor_id=agent, role_id="alpha", deployment_ref=ref)
+
+        def find(ctx):
+            return self.service.search_capabilities(ctx, "verify")["status"]
+
+        self.assertEqual(find(actor), "ok")
+        self.assertEqual(find(self.ctx), "empty")
+        self.assertEqual(find(replace(actor, project_id="other")), "empty")
+        self.assertEqual(find(replace(actor, organization_id="other")), "unavailable")
+        self.assertEqual(find(replace(actor, config_version="old")), "offline")
+        self.assertEqual(find(replace(actor, deadline=datetime.now(UTC))), "unavailable")
+        (self.org.root / "skills" / "verify" / "SKILL.md").unlink()
+        self.assertEqual(find(actor), "offline")
 
     def test_generated_withdrawal(self):
         from agokit.compiler import generate, publish, withdraw
