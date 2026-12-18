@@ -1,9 +1,13 @@
 """Organization files are portable. The runtime database is local."""
 
+import os
 import re
+import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -21,12 +25,67 @@ def validate_id(value: str, *, project: bool = False) -> str:
     return value
 
 
-def initialize(path: Path) -> dict:
-    root = path.resolve()
-    if root.exists() and (not root.is_dir() or any(p.name != ".git" for p in root.iterdir())):
+def _check_empty(root: Path, stage: Path | None = None) -> None:
+    if not root.is_dir() or any(p.name != ".git" and p != stage for p in root.iterdir()):
         raise ValueError("初期化には空のディレクトリを指定してください（.git は可）。")
 
-    root.mkdir(parents=True, exist_ok=True)
+
+def _publish(stage: Path, root: Path) -> None:
+    # Never merge directories. Publish the discovery marker last.
+    marker = stage / "organization.yaml"
+    entries = sorted(stage.rglob("*"), key=lambda p: (p == marker, len(p.parts)))
+    _check_empty(root, stage)
+    created = []
+    try:
+        for source in entries:
+            target = root / source.relative_to(stage)
+            if source.is_dir():
+                target.mkdir()
+                created.append((target, target.stat(), True))
+            else:
+                with source.open("rb") as reader, target.open("xb") as writer:
+                    created.append((target, os.fstat(writer.fileno()), False))
+                    shutil.copyfileobj(reader, writer)
+    except BaseException:
+        for path, original, directory in reversed(created):
+            # A competing writer may have replaced a file or populated a directory.
+            with suppress(OSError):
+                if path.resolve() == path and os.path.samestat(original, path.stat()):
+                    path.rmdir() if directory else path.unlink()
+        raise
+
+
+def initialize(path: Path, *, with_ledger: bool = False) -> dict:
+    root = path.resolve()
+    missing = []
+    for parent in (root, *root.parents):
+        if parent.exists():
+            break
+        missing.append(parent)
+    made = []
+    try:
+        for folder in reversed(missing):
+            folder.mkdir()
+            made.append(folder)
+        _check_empty(root)
+        with TemporaryDirectory(dir=root, prefix=".init-") as temp:
+            stage = Path(temp)
+            _prepare(stage, root.name)
+            if with_ledger:
+                from .ledger import connect
+
+                with connect(Organization.load(stage)):
+                    pass
+            _publish(stage, root)
+    except BaseException:
+        for folder in reversed(made):
+            with suppress(OSError):
+                folder.rmdir()
+        raise
+    return {"root": str(root), "agent_file": "agents/secretary.md"}
+
+
+def _prepare(root: Path, organization_name: str) -> None:
     for name in (
         "agents",
         "skills/agokit-management",
@@ -50,11 +109,10 @@ def initialize(path: Path) -> dict:
     ):
         (root / target).write_bytes((templates / source).read_bytes())
     (root / ".gitignore").write_text("/.agokit/\n/workspaces/\n.env\n", encoding="utf-8")
-    config = {"name": root.name, "secretary": "secretary"}
+    config = {"name": organization_name, "secretary": "secretary"}
     (root / "organization.yaml").write_text(
         yaml.safe_dump(config, allow_unicode=True), encoding="utf-8"
     )
-    return {"root": str(root), "agent_file": "agents/secretary.md"}
 
 
 def read_markdown(path: Path) -> tuple[dict, str]:

@@ -239,10 +239,7 @@ def parser():
 
 def run(args):
     if "path" in args:
-        result = initialize(args["path"])
-        org = Organization.load(Path(result["root"]))
-        with connect(org):
-            return result
+        return initialize(args["path"], with_ledger=True)
 
     action = args.pop("action")
     if action == "setup":
