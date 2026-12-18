@@ -4,12 +4,16 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from .execution import ExecutionContext, VersionRef
+from .execution import ExecutionContext, OnHold, VersionRef
 from .intake import gate
 from .jobs import JobManager
 from .ledger import connect, now
 from .planning import fingerprint
 from .runtime import DeploymentManager
+
+
+class GuidanceHold(OnHold):
+    pass
 
 
 def unique(pairs):
@@ -27,10 +31,103 @@ class RequestBridge:
     executor: object
     grants: dict
 
-    def prompt(self, deployment, request, task):
+    policy: object = None
+    required: tuple[tuple[str, str], ...] = ()
+
+    def permitted(self, ctx, name, ref):
+        from .discovery import OPERATIONS
+
+        tool = self.registry.tools.get(name)
+        if not tool or tool.binding.internal or not isinstance(ref, VersionRef):
+            return False
+        if self.policy is None:
+            return name not in {
+                *OPERATIONS,
+                "meeting",
+                "request_approval",
+                "route_actions",
+            } and ref.kind not in ("workflow_gate", "discovery")
+        return self.policy.allowed(ctx, name, ref)
+
+    def present(self, client, target, task):
+        from .discovery import OPERATIONS
+        from .ledger import read_only
+
+        client.shown = {}
+        client.meeting_stages = {}
+        with read_only(client.org) as db:
+            job = db._job(client.job)
+        choices = {}
+        categories = set()
+        for name, targets in self.grants.get(target.name, {}).items():
+            for alias, ref in targets.items():
+                ctx = ExecutionContext(
+                    organization_id=client.org.name,
+                    config_version=self.registry.version,
+                    project_id=job["project"],
+                    job_id=client.job,
+                    attempt_id=1,
+                    request_id=client.request,
+                    root_job_id=job["root"],
+                    parent_job_id=job["parent"],
+                    session_id=client.session,
+                    executor_id=target.agent,
+                    requester_id=target.agent,
+                    role_id=client.route_role,
+                    deployment_ref=VersionRef(
+                        "deployment", target.name, target.summary()["revision"]
+                    ),
+                    task_refs=(client.route.task,) if client.route else (),
+                    target_refs=(ref,),
+                    call_path=(name,),
+                    deadline=client.deadline,
+                )
+                if not self.permitted(ctx, name, ref):
+                    continue
+                if name == "meeting":
+                    actions = self.policy.actions(ctx, ref)
+                    if len(actions) != 1 or actions[0] not in (
+                        "open",
+                        "opinions",
+                        "proposals",
+                        "minutes",
+                        "select",
+                    ):
+                        continue
+                    client.meeting_stages[alias] = actions[0]
+                choices.setdefault(name, []).append(alias)
+                client.shown[name, alias] = ref
+                if name in OPERATIONS and name.startswith("search_"):
+                    categories.update(self.policy.categories(ctx, name))
+        if any(key not in client.shown for key in self.required):
+            raise GuidanceHold("必須操作の権限と現在の工程を確認してください")
+        if not choices:
+            return task
+        hint = self.prompt(target.name, client.request, "", choices)
+        if client.meeting_stages:
+            hint += " meeting.stage=" + json.dumps(client.meeting_stages, ensure_ascii=False)
+        if self.policy and len(hint) > 400:
+            raise GuidanceHold("管理要求の案内が400字を超えました")
+        for extra in (
+            [" args:検索=query, 詳細=name,version"] if choices.keys() & OPERATIONS.keys() else []
+        ) + ([" 分類 " + json.dumps(sorted(categories), ensure_ascii=False)] if categories else []):
+            if len(hint + extra) <= 400:
+                hint += extra
+        return task + hint
+
+    def prompt(self, deployment, request, task, choices=None):
         if deployment not in self.grants:
             raise ValueError("管理要求に未対応の配置です。")
-        choices = {op: sorted(targets) for op, targets in self.grants[deployment].items()}
+        if choices is None:
+            choices = {
+                op: sorted(
+                    alias
+                    for alias, ref in targets.items()
+                    if self.policy is None and self.permitted(None, op, ref)
+                )
+                for op, targets in self.grants[deployment].items()
+            }
+            choices = {k: v for k, v in choices.items() if v}
         example = {
             "agokit_request": {
                 "request_id": request,
@@ -142,6 +239,16 @@ class RequestBridge:
                 deadline=deadline,
                 call_path=(name,),
             )
+            if (self.policy is not None or hasattr(client, "shown")) and getattr(
+                client, "shown", {}
+            ).get((name, req["target"])) != ref:
+                return ToolResult("denied", error="unavailable")
+            if name == "meeting" and getattr(client, "meeting_stages", {}).get(
+                req["target"]
+            ) != req["args"].get("stage"):
+                return ToolResult("denied", error="stale")
+            if not self.permitted(ctx, name, ref):
+                return ToolResult("denied", error="unavailable")
             ledger.db.execute(
                 "INSERT INTO managed_requests VALUES(?,?,?,?,?,?,?,?)",
                 (request, client.job, n, client.session, name, digest, "unknown", now()),

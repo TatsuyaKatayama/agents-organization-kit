@@ -223,7 +223,9 @@ def active_actions(db, job, role, event, agent, project):
 def interact(
     org, job, role, operation="actions", event="", body="", choice="", *, agent=None, project=None
 ):
-    with connect(org) as db:
+    from .ledger import read_only
+
+    with read_only(org) if operation == "actions" else connect(org) as db:
         if operation == "actions" and db._job(job)["state"] == "running":
             return active_actions(db, job, role, event, agent, project)
         e, info, group = current(db, job)
@@ -370,6 +372,9 @@ def finish(db, job, event):
                 require(e["voter"] == group.approver)
             if e["choice"] == "approved":
                 require(manager.consume(e["approval"], t, e["id"], local=True))
+                from .publication import commit_publication
+
+                commit_publication(db, job, e, t)
             else:
                 require(row["state"] == "rejected")
         value = e["text"] if e["choice"] == "approved" else e["choice"]
