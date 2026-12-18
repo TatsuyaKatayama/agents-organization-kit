@@ -311,3 +311,29 @@ class DiscoveryTest(fixtures.OrganizationCase):
         self.assertEqual(self.service.search_capabilities(self.ctx, "verify")["status"], "ok")
         withdraw(self.org, "verify", "secretary")
         self.assertEqual(self.service.search_capabilities(self.ctx, "verify")["status"], "empty")
+
+    def test_revoke_and_failed_rebuild(self):
+        import sqlite3
+        from unittest.mock import Mock, patch
+
+        from agokit.publication import publish
+
+        token = self.draft()
+        job = self.approve(token)
+        self.run_pub(token, job)
+        for error in (RuntimeError(), sqlite3.OperationalError()):
+            with patch("agokit.publication.valid_source", side_effect=error):
+                if isinstance(error, RuntimeError):
+                    self.assertEqual(self.admin.build(token), "hidden")
+                else:
+                    with self.assertRaises(sqlite3.OperationalError):
+                        self.admin.build(token)
+            self.assertEqual(self.service.search_docs(self.ctx, "abc")["status"], "empty")
+            self.assertEqual(self.admin.refresh()[token], "active")
+        self.admin.revoke(token)
+        ctx = Mock(org=self.org, project="test", job=job)
+        ctx.execution.parent_job_id = None
+        ctx.team.name = "team"
+        with self.assertRaisesRegex(ValueError, "公開対象"):
+            asyncio.run(publish(ctx, token))
+        ctx.gate.assert_not_called()
