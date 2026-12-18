@@ -280,7 +280,10 @@ def gate(ctx, label, item, fields, choices):
                 continue
             except (EOFError, KeyboardInterrupt):
                 data = {"choice": "pause"}
-            if isinstance(data, dict) and data.get("choice") == "pause":
+            if isinstance(data, dict) and (
+                data.get("choice") == "pause"
+                or (label == "reuse" and data.get("choice") == "unknown")
+            ):
                 with connect(ctx.org) as db:
                     cp.save(
                         db,
@@ -364,7 +367,9 @@ async def design(ctx, key, task, inputs=()):
 
 
 def handoff(ctx, item):
-    data = gate(ctx, "handoff", item, [*PLAN["handoff"], "evidence"], ["submit"])
+    data = gate(
+        ctx, "handoff", item, [*PLAN["handoff"], "docs", "examples", "evidence"], ["submit"]
+    )
     with read_only(ctx.org) as db:
         evidence = []
         for key, actor in (("implement", "implementer"), ("test", "tester")):
@@ -386,7 +391,8 @@ def handoff(ctx, item):
                 raise ValueError("未検収または成果物が変更されました")
             evidence.append({"artifact": aid, "author": actor, "manifest": manifest})
     return evidence, json.dumps(
-        {k: data[k] for k in ("acceptance", "spec", "trace", "evidence")}, ensure_ascii=False
+        {k: data[k] for k in ("acceptance", "spec", "trace", "docs", "examples", "evidence")},
+        ensure_ascii=False,
     )
 
 
@@ -399,6 +405,33 @@ async def run(ctx, task):
         or ctx.job != ctx.execution.root_job_id
     ):
         raise ValueError("開発統括がscopeで起案してください")
+    gaps = []
+    reuse = {}
+    for requirement in scopes(task)[: -len(AXES)]:
+        item = {
+            "requirement": requirement,
+            "sha256": hashlib.sha256((requirement + "\n" + task).encode()).hexdigest(),
+        }
+        decision = gate(
+            ctx,
+            "reuse",
+            item,
+            ["entry", "proof", "reason"],
+            ["existing", "combine", "gap", "unknown"],
+        )
+        reuse[requirement] = {k: decision[k] for k in ("choice", "entry", "proof", "reason")}
+        if decision["choice"] == "gap":
+            gaps.append(requirement)
+    if not gaps:
+        return json.dumps({"reuse": reuse}, ensure_ascii=False)
+    task = (
+        "設計・実装対象は次の不足分のみ。その他は参考。\n"
+        + "".join(f"| {key} | {reuse[key]['reason']} |\n" for key in gaps)
+        + "\n再利用記録 "
+        + json.dumps(reuse, ensure_ascii=False)
+        + "\n元依頼 "
+        + re.sub(r"(?m)^\s*\|", "> |", task)
+    )
     outline = await design(ctx, "outline", task)
     detail = await design(ctx, "detail", task, [outline])
     split = await step(ctx, PLAN["split"], task, [detail])

@@ -38,6 +38,8 @@ class CycleTest(unittest.TestCase):
 
         def gate(ctx, label, *args):
             events.append(label)
+            if label == "reuse":
+                return {"choice": "gap", "entry": "cli", "proof": "test", "reason": "missing"}
             return {"choice": "approve", "push": "sha", "integrate": "merge", "learn": "review"}
 
         def handoff(*args):
@@ -52,7 +54,8 @@ class CycleTest(unittest.TestCase):
             asyncio.run(cycle.run(self.ctx, "task"))
         self.assertEqual(
             events,
-            ["dev-outline", "dev-outline-review"] * 2
+            ["reuse"]
+            + ["dev-outline", "dev-outline-review"] * 2
             + [
                 "owner-gate",
                 "dev-detail",
@@ -70,13 +73,37 @@ class CycleTest(unittest.TestCase):
         child = AsyncMock(return_value={"choice": "pass", "body": "data"})
         with (
             patch.object(cycle, "step", child),
-            patch.object(cycle, "gate", return_value={"choice": "revise", "evidence": "fix"}),
+            patch.object(
+                cycle,
+                "gate",
+                side_effect=lambda ctx, label, *a: (
+                    {"choice": "gap", "entry": "e", "proof": "p", "reason": "r"}
+                    if label == "reuse"
+                    else {"choice": "revise", "evidence": "fix"}
+                ),
+            ),
             patch.object(cycle.cp, "park", side_effect=cycle.cp.Parked),
             self.assertRaises(cycle.cp.Parked),
         ):
             asyncio.run(cycle.run(self.ctx, "task"))
         self.assertEqual(child.await_count, 6)
         self.assertFalse(any("detail" in call.args[1] for call in child.await_args_list))
+
+    def test_reuse_without_design(self):
+        with (
+            patch.object(
+                cycle,
+                "gate",
+                side_effect=[
+                    {"choice": choice, "entry": "cli", "proof": "tested", "reason": "r"}
+                    for choice in ("existing", "combine")
+                ],
+            ),
+            patch.object(cycle, "design") as design,
+        ):
+            result = asyncio.run(cycle.run(self.ctx, "A-01 B-02"))
+            design.assert_not_called()
+            self.assertIn("combine", result)
 
     def test_reject_other_role(self):
         self.ctx.role = "architect"
@@ -116,6 +143,22 @@ class CycleTest(unittest.TestCase):
             ["wait", "resolve"],
         )
         ctx.note.assert_called_once()
+
+    def test_unknown_stops_before_design(self):
+        with (
+            patch.object(cycle, "connect"),
+            patch.object(cycle, "JobManager"),
+            patch.object(cycle, "ask_local", return_value={"choice": "unknown"}),
+            patch.object(cycle.cp, "recall", return_value=None),
+            patch.object(cycle.cp, "save"),
+            patch.object(cycle.cp, "transition") as state,
+            patch.object(cycle, "design") as design,
+            self.assertRaises(cycle.cp.Parked),
+        ):
+            self.ctx.org = SimpleNamespace(secretary="secretary")
+            asyncio.run(cycle.run(self.ctx, "A-01"))
+        design.assert_not_called()
+        self.assertEqual(state.call_args.args[2], "suspend")
 
     def test_terminal_closed_keeps_wait(self):
         from unittest.mock import MagicMock
