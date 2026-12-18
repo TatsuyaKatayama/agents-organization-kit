@@ -38,7 +38,8 @@ def receive(data):
     key = data["key"]
     if not re.fullmatch("[a-f0-9]{64}", key):
         raise ValueError("key")
-    parent = root / ".agokit-assets"
+    stage = data.get("stage") is True
+    parent = root / (".agokit-staging" if stage else ".agokit-assets")
     dest = parent / key
     if parent.is_symlink() or dest.is_symlink() or dest.resolve() != dest:
         raise ValueError("link")
@@ -49,7 +50,7 @@ def receive(data):
             name,
         ):
             raise ValueError("path")
-    for tool in data["commands"]:
+    for tool in () if stage else data["commands"]:
         if not shutil.which(tool):
             raise ValueError("tool")
     if not dest.exists() and "payload" in data:

@@ -210,6 +210,11 @@ class SetupService:
         }
 
     def apply(self, key):
+        return self._apply(key, None)
+
+    def _apply(self, key, owner):
+        from .bootstrap import guard
+
         with read_only(self.org) as ledger:
             plan = _plan(ledger, key)
             if plan["approved"]:
@@ -217,6 +222,7 @@ class SetupService:
                     raise OnHold("旧版の適用には新たな候補の承認が必要です。")
                 return OperationService(ledger).status()
             _check_idle(ledger, plan)
+            guard(ledger, owner)
             org = load_version(self.org.base, plan["config"])
             report = json.loads(plan["report"])
             tests = {name: _latest(ledger, key, name) for name in report["deployments"]}
@@ -238,6 +244,7 @@ class SetupService:
             prepared[name] = target
         with connect(org) as ledger:
             _check_idle(ledger, plan)
+            guard(ledger, owner)
             verify(org.root, plan["config"])
             if _plan(ledger, key)["approved"]:
                 raise OnHold("適用済みです。")
@@ -283,6 +290,8 @@ class SetupService:
                         ),
                     )
             ops.configure(plan["config"])
+            if owner:
+                ledger.db.execute("DELETE FROM construction WHERE owner=?", (owner,))
             ledger.db.execute(
                 "UPDATE setup_plans SET approved=?,actor='user' WHERE id=?", (now(), key)
             )

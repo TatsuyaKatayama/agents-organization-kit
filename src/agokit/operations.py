@@ -183,6 +183,10 @@ class OperationService:
         return self._command("stop", generation, command_id)
 
     def _command(self, action, generation, command_id):
+        if action == "start":
+            from .bootstrap import guard
+
+            guard(self.ledger)
         row = self.row()
         if not row:
             raise OnHold("単発運用の組織です。受付管理には setup での適用が必要です。")

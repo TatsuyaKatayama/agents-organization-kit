@@ -73,13 +73,13 @@ def launch_test(target, folder):
     return argv, str(folder)
 
 
-async def probe(target, mode, mark_prompt, *, requested=None):
+async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None):
     client = ProbeClient(None, None, None)
     with TemporaryDirectory(prefix="agokit-test-") as directory, codex_notifications():
         cwd = Path(directory).resolve()
         argv, remote = await asyncio.to_thread(launch_test, target, cwd)
         async with (
-            asyncio.timeout(60),
+            asyncio.timeout(600 if setup_text else 60),
             spawn_agent_process(
                 client,
                 *argv,
@@ -103,7 +103,7 @@ async def probe(target, mode, mark_prompt, *, requested=None):
                 return False
             if mode == "connect":
                 return True
-            text = f"Reply with only {ANSWER}"
+            text = setup_text or f"Reply with only {ANSWER}"
             org, event = mark_prompt(client, text)
             response = await bounded_prompt(client, conn, text, org, event)
             return (
