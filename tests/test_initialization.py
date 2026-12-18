@@ -35,6 +35,21 @@ class InitializationTest(TestCase):
             self.assertEqual(ledger.status()["organization"], "user")
         self.assertEqual((git / "HEAD").read_bytes(), b"original")
 
+    def test_empty_directory(self):
+        self.root.mkdir(parents=True)
+        initialize(self.root, with_ledger=True)
+        self.assertEqual(Organization.load(self.root).name, self.root.name)
+        self.assertTrue((self.root / ".agokit/management.db").is_file())
+
+    def test_nonempty_directory(self):
+        self.root.mkdir(parents=True)
+        existing = self.root / "notes.txt"
+        existing.write_bytes(b"original")
+        with self.assertRaises(ValueError):
+            initialize(self.root, with_ledger=True)
+        self.assertEqual(list(self.root.iterdir()), [existing])
+        self.assertEqual(existing.read_bytes(), b"original")
+
     def test_file_target(self):
         self.root.parent.mkdir()
         self.root.write_bytes(b"mine")
