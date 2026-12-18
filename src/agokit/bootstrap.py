@@ -74,6 +74,7 @@ class Bootstrap:
         self.driver = driver
         self.expires = expires
         self.workers = workers
+        self.staged = {}
         require(workers >= 1 and machines and self.items, "構築対象が必要です")
         for r in self.items:
             require(
@@ -108,10 +109,14 @@ class Bootstrap:
         message = target.prompt(
             "構築専用。指定された専用環境内だけで調査・導入。昇格・認証操作禁止。成功時のみAGOKIT_OKと回答。"
             + str(asdict(item))
+            + " 仮配置先 "
+            + self.staged[target.name]
         )
 
         def mark(client, text):
             with connect(self.org) as db:
+                guard(db, self.owner)
+                require(datetime.now(UTC) < self.expires, "構築期限切れ")
                 client.usage["characters"] = client.meter.begin(
                     db, target.name, token, self.project, text
                 )
@@ -121,6 +126,7 @@ class Bootstrap:
 
     def change(self, target, item, agent):
         self.current()
+        require(self.driver.checkpoint(self.owner, target, item) is True, "変更前記録が必要です")
         event = "build-" + uuid4().hex
         if agent:
             require(self.driver.isolated(target, item) is True, "担当環境が未隔離です")
@@ -188,7 +194,8 @@ class Bootstrap:
             target = Deployment.load(self.version, name)
             self.targets[name] = target
             require(asyncio.run(probes.probe(target, "connect", None)), "構築用接続に失敗しました")
-            delivery._transfer(self.version, target, apply=True, stage=True)
+            self.current()
+            self.staged[name] = delivery._transfer(self.version, target, apply=True, stage=True)
         for phase in ("common", "individual"):
             for r in self.items:
                 if r.deployment in names and r.phase == phase:
@@ -269,37 +276,45 @@ class Bootstrap:
     def recover(self, approved, evidence, *, abort=False):
         """Administrator attests actual outcomes after rechecking machines and charges."""
         require(approved == self.digest and evidence.strip(), "復旧根拠が必要です")
-        with claim_file(self.org, "bootstrap"), connect(self.org) as db:
-            row = db.db.execute("SELECT owner,digest FROM construction").fetchone()
-            require(row and row["digest"] == approved, "対象計画が違います")
-            db.db.execute(
-                "CREATE TABLE IF NOT EXISTS construction_recovery(owner TEXT,evidence TEXT,at TEXT)"
-            )
-            for (event,) in db.db.execute(
-                "SELECT event FROM construction_events WHERE owner=? AND state='pending'",
-                (row["owner"],),
-            ).fetchall():
-                budget = BudgetManager(db)
-                charge = db.db.execute(
-                    "SELECT state FROM spending WHERE id=?", (event + "-acp",)
-                ).fetchone()
-                require(not charge or charge[0] == "closed", "ACP消費を先に照合してください")
-                budget.settle(event, {"operations": 1}, "recovery")
-                db.db.execute(
-                    "UPDATE construction_events SET state='checked' WHERE event=?", (event,)
-                )
-            db.db.execute(
-                "INSERT INTO construction_recovery VALUES(?,?,?)", (row["owner"], evidence, now())
-            )
+        with claim_file(self.org, "bootstrap"):
+            with connect(self.org) as db:
+                owner = self._reconcile(db, approved, evidence)
             if abort:
+                require(self.driver.rollback(owner) is True, "旧版の復元が必要です")
                 require(self.driver.restored() is True, "旧版の復旧を確認してください")
-                db.db.execute("DELETE FROM construction WHERE owner=?", (row["owner"],))
+                with connect(self.org) as db:
+                    guard(db, owner)
+                    db.db.execute("DELETE FROM construction WHERE owner=?", (owner,))
+
+    def _reconcile(self, db, approved, evidence):
+        row = db.db.execute("SELECT owner,digest FROM construction").fetchone()
+        require(row and row["digest"] == approved, "対象計画が違います")
+        db.db.execute(
+            "CREATE TABLE IF NOT EXISTS construction_recovery(owner TEXT,evidence TEXT,at TEXT)"
+        )
+        for (event,) in db.db.execute(
+            "SELECT event FROM construction_events WHERE owner=? AND state='pending'",
+            (row["owner"],),
+        ).fetchall():
+            budget = BudgetManager(db)
+            charge = db.db.execute(
+                "SELECT state FROM spending WHERE id=?", (event + "-acp",)
+            ).fetchone()
+            require(not charge or charge[0] == "closed", "ACP消費を先に照合してください")
+            budget.settle(event, {"operations": 1}, "recovery")
+            db.db.execute("UPDATE construction_events SET state='checked' WHERE event=?", (event,))
+        db.db.execute(
+            "INSERT INTO construction_recovery VALUES(?,?,?)", (row["owner"], evidence, now())
+        )
+        return row["owner"]
 
 
 class ScriptDriver:
     """Administrator-owned scripts. No agent output is used as a command."""
 
-    def __init__(self, scripts, *, isolated, sharing, restored, environment):
+    def __init__(self, scripts, *, isolated, sharing, restored, environment, checkpoint, rollback):
+        self.checkpoint = checkpoint
+        self.rollback = rollback
         self.scripts = dict(scripts)
         self.isolated = isolated
         self.sharing = sharing
@@ -320,8 +335,13 @@ class ScriptDriver:
         else:
             import sys
 
+            command = (
+                [*target.command[:4], "/bin/sh", "-eu", "-s"]
+                if delivery.wsl.distribution(target.command)
+                else [sys.executable, "-I", "-"]
+            )
             data = subprocess.run(
-                [sys.executable, "-I", "-"],
+                command,
                 input=script,
                 check=True,
                 capture_output=True,

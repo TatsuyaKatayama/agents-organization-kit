@@ -22,6 +22,8 @@ class BootstrapTest(OrganizationCase):
         self.org = Organization.load(self.root)
         self.key = SetupService(self.org).plan()["candidate"]
         self.driver = Mock()
+        self.driver.checkpoint.return_value = True
+        self.driver.rollback.return_value = True
         self.driver.isolated.return_value = True
         self.driver.sharing.return_value = True
         self.ready = set()
@@ -89,9 +91,17 @@ class BootstrapTest(OrganizationCase):
         script = b'print("ok")'
         key = ScriptDriver.pin(script)
         driver = ScriptDriver(
-            {key: (script, b"")}, isolated=None, sharing=None, restored=None, environment=None
+            {key: (script, b"")},
+            isolated=None,
+            sharing=None,
+            restored=None,
+            environment=None,
+            checkpoint=None,
+            rollback=None,
         )
-        self.assertEqual(driver.inspect(Mock(remote=None), Mock(procedure=key)), "ok")
+        self.assertEqual(
+            driver.inspect(Mock(remote=None, command=["python"]), Mock(procedure=key)), "ok"
+        )
 
     def test_receipts(self):
         import hashlib
@@ -198,3 +208,40 @@ class BootstrapTest(OrganizationCase):
             OperationService(db).start()
         with self.assertRaisesRegex(OnHold, "構築中"):
             SetupService(self.org).apply(self.key)
+
+    def test_active_version_survives_failure(self):
+        from agokit.delivery import distribute
+
+        svc = SetupService(self.org)
+        original = Path(distribute(self.org, self.name, self.key, True)["path"])
+        svc.test(self.key, self.name, "connect", None)
+        svc.apply(self.key)
+        old = Organization.load(self.root)
+        with (self.root / "agents/checker.md").open("a", encoding="utf8") as f:
+            f.write("new instructions")
+        candidate = SetupService(old).plan()["candidate"]
+        parent = Bootstrap(
+            old,
+            candidate,
+            "test",
+            "install",
+            self.parent.machines,
+            self.parent.items,
+            self.driver,
+            self.parent.expires,
+        )
+        self.driver.install.return_value = "hold"
+        with self.assertRaises(OnHold):
+            parent.run(parent.digest)
+        self.assertEqual(Organization.load(self.root).root, old.root)
+        self.assertTrue(original.exists())
+        self.assertEqual(len(list(original.parent.iterdir())), 1)
+        self.driver.rollback.return_value = False
+        with self.assertRaises(OnHold):
+            parent.recover(parent.digest, "partial", abort=True)
+        self.driver.rollback.return_value = True
+        self.driver.restored.return_value = True
+        parent.recover(parent.digest, "ok", abort=True)
+        self.driver.checkpoint.assert_called_once()
+        self.driver.restored.assert_called_once()
+        self.assertEqual(Organization.load(self.root).root, old.root)

@@ -133,11 +133,12 @@ class Exchange:
             ).fetchone()
             if not row:
                 raise ValueError("未配信")
-            directory(self.root, "outgoing", row["project"], reader, rid).unlink(missing_ok=True)
             db.db.execute(
                 "UPDATE copies SET revoked=coalesce(revoked,?),disposal=coalesce(disposal,?) WHERE receipt=? AND reader=?",
                 (now(), evidence, rid, reader),
             )
+
+        directory(self.root, "outgoing", row["project"], reader, rid).unlink(missing_ok=True)
 
 
 class SftpClient:
