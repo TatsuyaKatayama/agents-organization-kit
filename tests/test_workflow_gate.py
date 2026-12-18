@@ -225,6 +225,42 @@ class GateTest(OrganizationCase):
         with self.assertRaises(ValueError):
             asyncio.run(lookup(ctx))
 
+    def test_guidance_tracks_meeting(self):
+        from datetime import UTC, datetime, timedelta
+        from types import SimpleNamespace
+
+        from agokit.bridge import GuidanceHold, RequestBridge
+        from agokit.deployment import Deployment
+        from agokit.discovery import DiscoveryService
+        from agokit.execution import Access, VersionRef
+        from agokit.gate_tools import registry
+
+        self.start_gate()
+        service = DiscoveryService(
+            self.org, registry(self.org), lambda ctx, p: Access.ALLOW, "team"
+        )
+        ref = VersionRef("workflow_gate", str(self.job), self.event)
+        grants = {"alpha": {"meeting": {"case": ref}, "request_approval": {"hidden": ref}}}
+        bridge = RequestBridge(service.tools(), None, grants, service, (("meeting", "case"),))
+        client = SimpleNamespace(
+            org=self.org,
+            job=self.job,
+            session=1,
+            request="r",
+            route_role="alpha",
+            route=None,
+            deadline=datetime.now(UTC) + timedelta(minutes=1),
+        )
+        dep = Deployment.load(self.org, "alpha")
+        hint = bridge.present(client, dep, "task")
+        self.assertIn("open", hint)
+        self.assertNotIn("hidden", hint)
+        self.act("alpha", "open")
+        self.assertIn("opinions", bridge.present(client, dep, "task"))
+        self.act("alpha", "opinions")
+        with self.assertRaises(GuidanceHold):
+            bridge.present(client, dep, "task")
+
     def test_reserved_when_delegated(self):
         import yaml
 

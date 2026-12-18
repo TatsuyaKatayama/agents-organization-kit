@@ -1,0 +1,292 @@
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import test_workflow_gate as fixtures
+
+from agokit.discovery import DiscoveryService
+from agokit.execution import Access, ExecutionContext
+from agokit.publication import PROCEDURE, PublicationRegistry, install
+from agokit.registry import ToolRegistry
+from agokit.workflow_gate import interact
+from agokit.workflows import run_workflow
+
+
+class DiscoveryTest(fixtures.OrganizationCase):
+    def setUp(self):
+        super().setUp()
+        self.run_cli("project", "create", "test")
+        self.run_cli("runtime", "add", "engine", "--command", "python")
+        self.run_cli("agent", "add", "alpha", "--instructions", "ok")
+        self.run_cli("deployment", "add", "alpha", "--agent", "alpha", "--runtime", "engine")
+        self.run_cli("team", "add", "team", "--member", "alpha=alpha")
+        self.org = fixtures.Organization.load(self.root)
+        install(self.org)
+        self.registry = ToolRegistry("1", {})
+        self.admin = PublicationRegistry(self.org, self.registry)
+        self.denied = set()
+        self.service = DiscoveryService(
+            self.org,
+            self.registry,
+            lambda c, p: Access.DENY if p in self.denied else Access.ALLOW,
+            "team",
+        )
+        self.ctx = ExecutionContext(
+            organization_id=self.org.name,
+            config_version="1",
+            requester_id=self.org.secretary,
+            executor_id=self.org.secretary,
+            role_id="secretary",
+            project_id="test",
+            call_path=("search_docs",),
+            deadline=datetime.now(UTC) + timedelta(minutes=2),
+        )
+
+    def draft(self, **kw):
+        return self.admin.prepare(
+            "test",
+            "team",
+            **dict(
+                {
+                    "name": "manual",
+                    "kind": "doc",
+                    "version": "v1",
+                    "readers": ["secretary"],
+                    "expires": self.ctx.deadline.isoformat(),
+                    "category": "指南",
+                    "purpose": "目的",
+                    "tests": "sample",
+                    "excerpt": "first\nＡＢＣ" + "本" * 220,
+                },
+                **kw,
+            ),
+        )
+
+    def run_pub(self, token, resume=None):
+        return asyncio.run(run_workflow(self.org, PROCEDURE, "test", "team", token, resume=resume))
+
+    def approve(self, token):
+        start = self.run_pub(token)
+        for action in ("request", "approved"):
+            interact(self.org, start["job"], "secretary", action, start["event"], "ok")
+        return start["job"]
+
+    def test_doc(self):
+        token = self.draft()
+
+        def search():
+            return self.service.search_docs(self.ctx, "abc")
+
+        self.assertEqual(search()["status"], "empty")
+        job = self.approve(token)
+        self.assertEqual(search()["status"], "empty")
+        result = self.run_pub(token, job)
+        self.assertEqual(result["response"], "active")
+        hit = search()["items"][0]
+        self.assertEqual(hit["line"], 2)
+        self.assertEqual(len(hit["excerpt"]), 200)
+        self.assertEqual(len(self.service.tools().tools), 3)
+        self.denied.add("discovery.read.manual")
+        self.assertEqual(search()["status"], "empty")
+        self.denied.clear()
+        self.assertEqual(
+            self.service.search_docs(replace(self.ctx, executor_id="fake"), "abc")["status"],
+            "unavailable",
+        )
+        self.assertEqual(self.service.search_docs(self.ctx, "a" * 129)["status"], "invalid")
+        self.admin.revoke(token)
+        self.assertEqual(search()["status"], "empty")
+        with self.assertRaises(ValueError):
+            self.admin.build(token)
+
+    def test_approval_rollback_and_recovery(self):
+        from unittest.mock import patch
+
+        from agokit.ledger import connect, read_only
+
+        token = self.draft()
+        job = self.approve(token)
+        with (
+            patch("agokit.publication.commit_publication", side_effect=ValueError("abort")),
+            self.assertRaises(ValueError),
+        ):
+            self.run_pub(token, job)
+        with read_only(self.org) as db:
+            self.assertEqual(db.db.execute("SELECT count(*) FROM approval_uses").fetchone()[0], 0)
+        with (
+            patch.object(PublicationRegistry, "build", side_effect=ValueError("lost")),
+            self.assertRaises(ValueError),
+        ):
+            self.run_pub(token, job)
+        self.assertEqual(self.admin.refresh()[token], "active")
+        self.assertEqual(self.service.search_docs(self.ctx, "abc")["status"], "ok")
+        with self.assertRaises(ValueError):
+            self.run_pub(token, job)
+        with connect(self.org) as db:
+            self.assertEqual(db.db.execute("SELECT count(*) FROM approval_uses").fetchone()[0], 1)
+            db.db.execute("UPDATE publications SET use_id=NULL")
+        self.assertEqual(self.service.search_docs(self.ctx, "abc")["status"], "empty")
+
+    def test_workflow(self):
+        path = self.org.root / "workflows" / "sample.py"
+        path.write_text("async def run(ctx,task): return task", encoding="utf8")
+        token = self.draft(
+            name="sample",
+            kind="workflow",
+            excerpt="",
+            aliases=["利用"],
+            related=["secret"],
+            example="use",
+            constraints="review",
+        )
+        self.run_pub(token, self.approve(token))
+        found = self.service.search_capabilities(self.ctx, "利用")
+        self.assertEqual(found["items"][0]["name"], "sample")
+        detail = self.service.inspect_capability(self.ctx, "sample", "v1")["items"][0]
+        self.assertEqual((detail["related"], detail["example"]), ([], "use"))
+        self.assertEqual(
+            self.service.inspect_capability(self.ctx, "sample", "old")["status"], "unavailable"
+        )
+        path.write_text("# drift", encoding="utf8")
+        self.assertEqual(self.service.search_capabilities(self.ctx, "利用")["status"], "empty")
+        self.assertEqual(self.admin.refresh()[token], "hidden")
+
+    def test_tool(self):
+        from agokit.gate_tools import registry
+
+        reg = registry(self.org)
+        self.admin.registry = self.service.registry = reg
+        token = self.draft(name="meeting", kind="tool", excerpt="", tests="test_workflow_gate")
+        self.assertEqual(self.run_pub(token, self.approve(token))["response"], "building")
+        self.service.tools()
+        self.assertEqual(self.service.search_capabilities(self.ctx, "meeting")["status"], "ok")
+        self.denied.add("route.meeting")
+        self.assertEqual(self.service.search_capabilities(self.ctx, "meeting")["status"], "empty")
+        self.denied.clear()
+        self.service.registry = self.registry
+        self.assertEqual(self.service.search_capabilities(self.ctx, "meeting")["status"], "empty")
+
+    def test_cli(self):
+        import json
+
+        self.run_cli("catalog", "install")
+        self.run_cli("workflow", "check", PROCEDURE)
+        path = self.root / "draft.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "project": "test",
+                    "team": "team",
+                    "kind": "doc",
+                    "name": "help",
+                    "version": "1",
+                    "category": "help",
+                    "purpose": "help",
+                    "tests": "ok",
+                    "expires": self.ctx.deadline.isoformat(),
+                    "readers": ["secretary"],
+                    "excerpt": "sample",
+                }
+            ),
+            encoding="utf8",
+        )
+        token = self.run_cli("catalog", "prepare", str(path))["token"]
+        self.assertEqual(self.run_cli("catalog", "refresh"), {})
+        self.run_cli("catalog", "revoke", token)
+
+    def test_bridge(self):
+        import json
+        from unittest.mock import patch
+
+        from agokit.bridge import RequestBridge
+        from agokit.dispatch import ask
+        from agokit.execution import ToolExecutor
+        from agokit.ledger import connect
+
+        token = self.draft(readers=["alpha"])
+        self.run_pub(token, self.approve(token))
+        bridge = RequestBridge(
+            self.service.tools(),
+            ToolExecutor(self.service.check),
+            {"alpha": {"search_docs": {"here": self.service.scope()}}},
+            self.service,
+        )
+
+        async def turn(client, dep, cwd, task):
+            client.external_id = "ext" + str(client.job)
+            with connect(self.org) as db:
+                db.bind_acp(client.session, client.external_id)
+            hint = bridge.present(client, dep, task)
+            self.assertIn("指南", hint)
+            self.assertNotIn("ＡＢＣ", hint)
+            self.assertLessEqual(len(hint) - len(task), 400)
+            client.chunks.append(
+                json.dumps(
+                    {
+                        "agokit_request": {
+                            "request_id": client.request,
+                            "operation": "search_docs",
+                            "target": "here",
+                            "args": {"query": "abc"},
+                        }
+                    }
+                )
+            )
+            if block:
+                self.denied.add("discovery.docs")
+            return "end_turn"
+
+        for block in (False, True):
+            with patch("agokit.dispatch.turn", turn):
+                result = asyncio.run(
+                    ask(self.org, "alpha", "test", "task", bridge=bridge, route_role="alpha")
+                )
+            self.assertEqual(result["management"].status, "denied" if block else "success")
+
+        with self.assertRaisesRegex(ValueError, "役割別"):
+            asyncio.run(ask(self.org, "alpha", "test", "again", source=result["session"]))
+
+    def test_expiry_and_output_budget(self):
+        from unittest.mock import patch
+
+        from agokit.discovery import bounded
+        from agokit.publication import canonical
+
+        token = self.draft()
+        self.run_pub(token, self.approve(token))
+        with patch("agokit.publication.datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.ctx.deadline
+            self.assertEqual(self.service.search_docs(self.ctx, "abc")["status"], "empty")
+        for size, count in ((5, 5), (900, 2)):
+            result = bounded([{"name": "項" * size}] * 8)
+            self.assertLessEqual(len(canonical(result)), 2000)
+            self.assertEqual(len(result["items"]), count)
+            self.assertTrue(result["truncated"])
+
+    def test_stage(self):
+        from agokit.execution import VersionRef
+        from agokit.gate_tools import registry
+
+        self.service.registry = registry(self.org)
+        start = self.run_pub(self.draft())
+        ref = VersionRef("workflow_gate", str(start["job"]), start["event"])
+        self.assertTrue(self.service.allowed(self.ctx, "request_approval", ref))
+        self.assertFalse(self.service.allowed(self.ctx, "meeting", ref))
+        interact(self.org, start["job"], "secretary", "request", start["event"], "ok")
+        self.assertFalse(self.service.allowed(self.ctx, "request_approval", ref))
+
+    def test_generated_withdrawal(self):
+        from agokit.compiler import generate, publish, withdraw
+
+        path = self.root / "route.yaml"
+        path.write_text(
+            'name: verify\nversion: "1"\nstart: build\nsteps:\n  build: {role: alpha, kind: work, choices: {done: $end}}\n',
+            encoding="utf8",
+        )
+        args = (self.org, "verify", path, "team")
+        publish(*args, "secretary", generate(*args)["candidate"], "approval", "tests")
+        token = self.draft(name="verify", kind="workflow", excerpt="")
+        self.run_pub(token, self.approve(token))
+        self.assertEqual(self.service.search_capabilities(self.ctx, "verify")["status"], "ok")
+        withdraw(self.org, "verify", "secretary")
+        self.assertEqual(self.service.search_capabilities(self.ctx, "verify")["status"], "empty")

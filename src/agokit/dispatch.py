@@ -59,6 +59,7 @@ class ActivityClient:
         self.usage = {}
         self.mode = "new"
         self.restore_id = None
+        self.bridge = None
         self.check = None
         self.route = None
 
@@ -149,6 +150,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             prompt = f"配布済み定義の参照先: {path}\n{prompt}"
         if client.usage["model"].get("mismatch"):
             raise models.ModelError("送信前にモデル設定が変更されました。")
+        if client.bridge:
+            prompt = client.bridge.present(client, deployment, prompt)
         with connect(client.org) as ledger:
             usage.verify_turn(ledger, client.session, deployment, client.check)
             if client.route:
@@ -214,6 +217,7 @@ async def ask(
     bridge=None,
 ):
     progress.effective_timeout(timeout, parent_deadline, datetime.now(UTC))
+    from .bridge import GuidanceHold
     from .intake import activity, bind
 
     with activity(
@@ -250,7 +254,15 @@ async def ask(
                 from .jobs import JobManager
 
                 request = JobManager(ledger).attempt(job, 1)["request_id"]
-                task = bridge.prompt(target.name, request, task)
+                if bridge.policy is None:
+                    task = bridge.prompt(target.name, request, task)
+                elif external:
+                    raise ValueError("役割別案内は新規セッションが必要です")
+                else:
+                    ledger.db.execute(
+                        "CREATE TABLE IF NOT EXISTS scoped_sessions(session INTEGER PRIMARY KEY REFERENCES sessions)"
+                    )
+                    ledger.db.execute("INSERT INTO scoped_sessions VALUES(?)", (session,))
             now = datetime.now(UTC)
             timeout = progress.effective_timeout(timeout, parent_deadline, now)
         client = ActivityClient(org, session, job)
@@ -258,6 +270,9 @@ async def ask(
         client.route = route
         client.route_role = route_role
         client.restore_id = external
+        client.bridge = bridge if bridge and bridge.policy is not None else None
+        if bridge:
+            client.request = request
         client.mode = mode
         if handoff:
             task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
@@ -278,6 +293,9 @@ async def ask(
             if state == "approval" and route:
                 with connect(org) as ledger:
                     route.verify(ledger, route_role, target)
+        except GuidanceHold:
+            state, reason = "failed", "guidance_blocked"
+            raise
         except models.ModelError:
             state, reason = "failed", "model_blocked"
             raise

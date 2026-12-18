@@ -41,6 +41,15 @@ def begin(
             raise ValueError("元の案件または担当者と一致しません。")
         protected = manager.sources(old["root"])
         if handoff is None:
+            if (
+                db.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scoped_sessions'"
+                ).fetchone()
+                and db.db.execute(
+                    "SELECT 1 FROM scoped_sessions WHERE session=?", (source,)
+                ).fetchone()
+            ):
+                raise ValueError("役割別の案内を含むため、確認済みの要約で引き継いでください。")
             if db.db.execute(
                 "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason IN ('character_limit','model_changed')",
                 (source,),
