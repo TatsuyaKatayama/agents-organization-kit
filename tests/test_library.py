@@ -416,6 +416,27 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
             "failed",
         )
 
+    async def test_cancel_funded_wait(self):
+        state = "running"
+        self.ops.update(
+            reserve=lambda p: p,
+            usage=lambda p: {"actual": {"cpu": 2}, "source": "meter"},
+            settle=lambda p: p,
+            status=lambda p: dict(p, status=state, after=10),
+            stop=lambda p: {},
+        )
+        lib = self.lib()
+        data = {"needs": {"cpu": 5}, "work": spec("wait", {"job": "j"})}
+        self.assertEqual((await lib.run("f", "funded", data))["state"], "held")
+        self.assertEqual((await lib.cancel("f"))["state"], "cancel_requested")
+        self.assertFalse(self.count("settle"))
+        state = "stopped"
+        for _ in range(2):
+            result = await self.lib().cancel("f")
+            self.assertEqual(result["state"], "cancelled")
+            self.assertEqual(result["partial"]["settlement"]["actual"], {"cpu": 2})
+        self.assertEqual([self.count(op) for op in ("reserve", "stop", "settle")], [1, 1, 1])
+
 
 class BudgetTests(OrganizationCase):
     def test_boundaries(self):

@@ -133,7 +133,7 @@ class RunStore:
     def reserve(self, key, step, op, params):
         sig = digest([op, params])
         with self.transaction() as db:
-            if self.row(db, key)["cancel"] and op != "stop":
+            if self.row(db, key)["cancel"] and op not in ("stop", "settle"):
                 raise OnHold("取消処理中")
             item = db.execute(
                 "SELECT * FROM effects WHERE run=? AND step=?", (key, step)
