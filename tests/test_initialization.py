@@ -31,6 +31,7 @@ class InitializationTest(TestCase):
         (git / "HEAD").write_bytes(b"original")
         initialize(self.root, with_ledger=True)
         with read_only(Organization.load(self.root)) as ledger:
+            self.assertNotIn(".init-", "\n".join(ledger.db.iterdump()))
             self.assertEqual(ledger.status()["organization"], "user")
         self.assertEqual((git / "HEAD").read_bytes(), b"original")
 
@@ -47,10 +48,13 @@ class InitializationTest(TestCase):
         self.assertFalse(self.root.parent.exists())
 
     def test_interrupted_copy(self):
-        self.root.mkdir(parents=True)
+        git = self.root / ".git"
+        git.mkdir(parents=True)
+        (git / "HEAD").write_bytes(b"original")
         with patch("shutil.copyfileobj", side_effect=OSError), self.assertRaises(OSError):
             initialize(self.root)
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [git])
+        self.assertEqual((git / "HEAD").read_bytes(), b"original")
 
     def test_concurrent_writer(self):
         check = organization._check_empty
