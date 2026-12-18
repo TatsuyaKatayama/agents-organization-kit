@@ -60,11 +60,17 @@ def describe(org, target, tools):
 
 
 def transfer(org, target, *, apply=False):
+    return _transfer(org, target, apply=apply, stage=False)
+
+
+def _transfer(org, target, *, apply, stage):
     if not target.delivery or not org.home:
         raise ValueError("delivery: true の保存済み構成が必要です。")
     verify(org.root, org.root.name)
     key = fingerprint([org.root.name, target.name, target.summary()["revision"]])
     data = {**target.delivery, "root": None, "key": key}
+    if stage:
+        data["stage"] = True
     if apply:
         data["payload"] = {
             k: base64.b64encode((org.root / k).read_bytes()).decode() for k in data["manifest"]
@@ -94,7 +100,7 @@ def transfer(org, target, *, apply=False):
         if (
             not isinstance(path, str)
             or not path.startswith("/")
-            or not path.endswith("/.agokit-assets/" + key)
+            or not path.endswith(("/.agokit-staging/" if stage else "/.agokit-assets/") + key)
             or any(ord(ch) < 32 for ch in path)
         ):
             raise ValueError("path")
