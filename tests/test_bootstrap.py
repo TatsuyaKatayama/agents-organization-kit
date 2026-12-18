@@ -134,6 +134,13 @@ class BootstrapTest(OrganizationCase):
         with self.assertRaises(PermissionError):
             exchange.deliver("other", rid)
         self.assertEqual(exchange.deliver("review", rid), digest)
+        with (
+            patch.object(Path, "unlink", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            exchange.revoke("review", rid)
+        with self.assertRaises(PermissionError):
+            exchange.deliver("review", rid)
         exchange.revoke("review", rid)
         with self.assertRaises(PermissionError):
             exchange.deliver("review", rid)
@@ -245,3 +252,25 @@ class BootstrapTest(OrganizationCase):
         self.driver.checkpoint.assert_called_once()
         self.driver.restored.assert_called_once()
         self.assertEqual(Organization.load(self.root).root, old.root)
+
+    def test_budget_denial_prevents_install(self):
+        from agokit.budgets import BudgetManager
+        from agokit.execution import Access
+        from agokit.ledger import connect
+        from agokit.mediation import Denied
+
+        at = datetime.now(UTC)
+        with connect(self.org) as db:
+            BudgetManager(db, lambda *args: Access.ALLOW).define(
+                "install",
+                "operations",
+                at - timedelta(minutes=1),
+                at + timedelta(minutes=10),
+                "owner",
+                "limit",
+                hard=0,
+                normal=0,
+            )
+        with self.assertRaises(Denied):
+            self.parent.run(self.parent.digest)
+        self.driver.install.assert_not_called()
