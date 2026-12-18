@@ -1,0 +1,780 @@
+"""Composable standard workflows. Only trusted Python callers install operations."""
+
+import asyncio
+import json
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+
+from .execution import OnHold
+from .mediation import Denied
+from .run_store import FINAL, RunStore, Unknown, digest, encode
+
+Operation = Callable[[dict, str], Awaitable[dict]]
+VERSION = "1"
+# Built-in children are part of the immutable release. No latest-version lookup.
+PINNED = MappingProxyType(
+    {
+        name: "1"
+        for name in (
+            "review",
+            "acceptance",
+            "wait",
+            "adjustment",
+            "machine",
+            "meeting",
+            "retrospective",
+            "change",
+        )
+    }
+)
+RELEASE = digest(
+    [
+        Path(__file__).with_name(n).read_text(encoding="utf8")
+        for n in ("library.py", "library_adapters.py", "run_store.py")
+    ]
+)
+
+
+def require(ok, message):
+    if not ok:
+        raise OnHold(message)
+
+
+def field(data, key):
+    val = data.get(key)
+    require(isinstance(val, str) and val.strip(), f"{key} が必要です")
+    return val
+
+
+def members(data, key):
+    items = data.get(key)
+    require(
+        isinstance(items, list)
+        and items
+        and all(isinstance(x, str) and x.strip() for x in items)
+        and len(set(items)) == len(items),
+        f"{key} が空または重複しています",
+    )
+    return items
+
+
+@dataclass(frozen=True)
+class Step:
+    library: "WorkflowLibrary"
+    key: str
+    data: dict
+
+    def check(self, op, params, actor=None):
+        self.library.check(actor or self.library.actor, op, {"run": self.key, "params": params})
+
+    async def read(self, op, **params):
+        self.check(op, params)
+        fn = self.library.operations.get(op)
+        require(fn, f"{op} の照会先がありません")
+        try:
+            result = await fn(params, digest([self.key, op, params]))
+        except (Denied, OnHold):
+            raise
+        except Exception as exc:
+            raise OnHold(f"{op} 照会失敗") from exc
+        require(isinstance(result, dict), f"{op} を確認できません")
+        return result
+
+    async def effect(self, step, op, *, statuses=None, **params):
+        self.check(op, params)
+        lib = self.library
+        fn = lib.operations.get(op)
+        require(fn, f"{op} の実行先がありません")
+        old = lib.store.reserve(self.key, step, op, params)
+        if old is not None:
+            return old
+        try:
+            result = await fn(params, digest([self.key, step]))
+            if not isinstance(result, dict):
+                raise TypeError("操作結果がありません")
+            if result.get("status") == "unknown" or (
+                statuses and result.get("status") not in statuses
+            ):
+                raise Unknown(step)
+            encode(result)
+        except (OnHold, Denied):
+            # These two exceptions are reserved for confirmed pre-dispatch refusals.
+            lib.store.resolve(self.key, step, None, "refused before dispatch")
+            raise
+        except Exception as exc:
+            raise Unknown(step) from exc
+        lib.store.resolve(self.key, step, result, "response")
+        return result
+
+    async def child(self, step, name, inputs, version=None):
+        if version is None:
+            version = PINNED[name]
+        require(version == PINNED.get(name, VERSION), "子の固定版が不一致")
+        key = "@" + digest([self.key, step])
+        return await self.library._run(key, self.key, name, inputs, version)
+
+    async def parallel(self, requests):
+        results = await asyncio.gather(*requests, return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        return results
+
+
+def dependencies(name, data, version):
+    require(
+        version == VERSION and name in DEFINITIONS and isinstance(data, dict),
+        "手順または版が未対応です",
+    )
+    if name == "sequence":
+        specs = data.get("steps")
+    elif name == "distribute":
+        assignments = data.get("assignments")
+        require(isinstance(assignments, dict), "担当がありません")
+        specs = list(assignments.values())
+    elif name == "funded":
+        specs = [data.get("work")]
+    else:
+        return
+    require(isinstance(specs, list) and specs, "工程がありません")
+    for item in specs:
+        require(isinstance(item, dict), "工程が不正です")
+        dependencies(item.get("name"), item.get("inputs"), item.get("version"))
+
+
+def combine(results):
+    states = {item["state"] for item in results.values()}
+    state = next(
+        (v for v in ("unknown", "cancel_requested", "held", "failed", "cancelled") if v in states),
+        "completed",
+    )
+    out = {"state": state, "parts": results}
+    due = [r["due"] for r in results.values() if "due" in r]
+    if due:
+        out["due"] = min(due)
+    return out
+
+
+class WorkflowLibrary:
+    def __init__(
+        self, directory, *, actor: str, authorize, operations: dict[str, Operation], clock=time.time
+    ):
+        self.actor = field({"actor": actor}, "actor")
+        self.authorize = authorize
+        self.operations = dict(operations)
+        self.store = RunStore(directory)
+        self.clock = clock
+
+    def check(self, actor, op, data):
+        require(
+            self.authorize(actor, op, json.loads(encode(data))) is True, f"{op} の権限がありません"
+        )
+
+    def history(self, key):
+        self.check(self.actor, "history", {"run": key})
+        with self.store.transaction() as db:
+            return self.store.history(db, key)
+
+    async def run(self, key, name, inputs, *, version=VERSION):
+        if not isinstance(key, str) or not key.strip() or key.startswith("@"):
+            raise ValueError("実行IDが不正です")
+        try:
+            dependencies(name, inputs, version)
+            with self.store.exclusive(key):
+                return await self._run(key, None, name, json.loads(encode(inputs)), version)
+        except (OnHold, Denied) as exc:
+            return {"state": "held", "reason": str(exc)}
+
+    async def _run(self, key, parent, name, inputs, version):
+        try:
+            require(
+                isinstance(inputs, dict) and version == VERSION and name in DEFINITIONS,
+                "手順または版が未対応です",
+            )
+            self.check(
+                self.actor, "run", {"run": key, "parent": parent, "name": name, "inputs": inputs}
+            )
+            old = self.store.begin(key, parent, self.actor, name, version, inputs, RELEASE)
+        except (OnHold, Denied) as exc:
+            return {"state": "held", "reason": str(exc)}
+        if old is not None:
+            return old
+        ctx = Step(self, key, inputs)
+        try:
+            result = await DEFINITIONS[name](ctx)
+            result.setdefault("state", "completed")
+        except Unknown as exc:
+            result = {"state": "unknown", "step": str(exc)}
+        except (OnHold, OSError) as exc:
+            result = {"state": "held", "reason": str(exc)}
+        except (Denied, ValueError, TypeError, KeyError, AttributeError) as exc:
+            result = {"state": "failed", "reason": str(exc)}
+        if "run" in result and result["run"] != key:
+            result["child"] = result["run"]
+        result["run"] = key
+        return self.store.finish(key, result)
+
+    async def until_ready(self, key, name, inputs, *, sleep=asyncio.sleep, version=VERSION):
+        while True:
+            result = await self.run(key, name, inputs, version=version)
+            if result["state"] != "held" or "due" not in result:
+                return result
+            await sleep(max(0, result["due"] - self.clock()))
+
+    def reconcile(self, key, step, *, evidence, result):
+        field({"proof": evidence}, "proof")
+        self.check(
+            self.actor,
+            "reconcile",
+            {"run": key, "step": step, "evidence": evidence, "result": result},
+        )
+        with self.store.transaction() as db:
+            root = key
+            while parent := self.store.row(db, root)["parent"]:
+                root = parent
+        with self.store.exclusive(root):
+            self.store.resolve(key, step, result, evidence)
+
+    async def cancel(self, key):
+        try:
+            return await self._cancel(key)
+        except (Denied, OnHold) as exc:
+            return {"state": "held", "reason": str(exc)}
+
+    async def _cancel(self, key):
+        with self.store.transaction() as db:
+            row = self.store.row(db, key)
+            require(row["parent"] is None, "親から取消してください")
+            self.check(self.actor, "cancel", dict(row))
+            if row["state"] in FINAL:
+                return json.loads(row["result"])
+            ids = [key]
+            for k in ids:
+                ids.extend(r[0] for r in db.execute("SELECT id FROM runs WHERE parent=?", (k,)))
+                if self.store.row(db, k)["state"] not in FINAL:
+                    db.execute("UPDATE runs SET cancel=1,state='cancel_requested' WHERE id=?", (k,))
+                    self.store.log(db, k, "cancel_requested", actor=self.actor)
+        try:
+            with self.store.exclusive(key):
+                return await self._stop(ids)
+        except (OnHold, Unknown, OSError, Denied):
+            return {"state": "cancel_requested"}
+
+    async def _stop(self, ids):
+        for k in reversed(ids):
+            with self.store.transaction() as db:
+                row = self.store.row(db, k)
+                if row["state"] in FINAL:
+                    continue
+                partial = json.loads(row["result"] or "{}")
+                if db.execute(
+                    "SELECT 1 FROM effects WHERE run=? AND state='unknown'", (k,)
+                ).fetchone():
+                    return {"state": "cancel_requested", "run": k}
+            if row["name"] == "wait" and not partial.get("job"):
+                partial["job"] = self.history(k)[0]["job"]
+            if row["name"] == "wait" and partial.get("job"):
+                step = Step(self, k, {})
+                await step.effect("stop", "stop", job=partial["job"])
+                check = await step.read("status", job=partial["job"])
+                if check.get("job") != partial["job"] or check.get("status") not in (
+                    "stopped",
+                    "finished",
+                    "failed",
+                ):
+                    return {"state": "cancel_requested", "run": k}
+            if row["name"] == "funded":
+                with self.store.transaction() as db:
+                    reserved = db.execute(
+                        "SELECT 1 FROM effects WHERE run=? AND step='reserve' AND state='done'",
+                        (k,),
+                    ).fetchone()
+                if reserved:
+                    step = Step(self, k, {})
+                    event = digest(["budget", k])
+                    actual = await step.read(
+                        "usage", event=event, work={"state": "cancelled", "partial": partial}
+                    )
+                    partial["settlement"] = await step.effect(
+                        "settle",
+                        "settle",
+                        event=event,
+                        actual=actual["actual"],
+                        source=field(actual, "source"),
+                    )
+            data = {"state": "cancelled", "partial": partial, "accepted": False, "run": k}
+            with self.store.transaction() as db:
+                db.execute(
+                    "UPDATE runs SET state='cancelled',result=? WHERE id=?", (encode(data), k)
+                )
+                self.store.log(db, k, "cancelled", hash=digest(data))
+        return data
+
+
+async def sequence(ctx):
+    steps = ctx.data["steps"]
+    require(isinstance(steps, list) and steps, "工程がありません")
+    previous = None
+    results = []
+    for i, spec in enumerate(steps):
+        require(spec.get("version") == VERSION, "子の版が不一致")
+        args = dict(spec["inputs"])
+        if spec.get("receive"):
+            require(previous is not None, "前工程がありません")
+            args["previous"] = previous
+        part = await ctx.child(str(i), spec["name"], args, spec["version"])
+        results.append(part)
+        if part["state"] != "completed" or part.get("branch") in ("revise", "reject"):
+            return {**part, "parts": results}
+        previous = part
+    return {"parts": results, "output": previous}
+
+
+async def distribute(ctx):
+    assignments = ctx.data["assignments"]
+    require(isinstance(assignments, dict) and assignments, "担当がありません")
+    require(all(s.get("version") == VERSION for s in assignments.values()), "子の版が不一致")
+    calls = [
+        ctx.child(person, spec["name"], dict(spec["inputs"], assignee=person), spec["version"])
+        for person, spec in assignments.items()
+    ]
+    return combine(dict(zip(assignments, await ctx.parallel(calls), strict=True)))
+
+
+async def approval(ctx):
+    d = ctx.data
+    target = field(d, "target")
+    sha = field(d, "sha256")
+    role = field(d, "approver")
+    purpose = d.get("purpose", "approval")
+    require(len(sha) == 64 and all(c in "0123456789abcdef" for c in sha), "sha256 が不正です")
+    ctx.check("request_decision", d)
+    reply = await ctx.read("decision", target=target, sha256=sha, approver=role, purpose=purpose)
+    for k, v in {"target": target, "sha256": sha, "actor": role, "purpose": purpose}.items():
+        require(reply.get(k) == v, f"判断記録の {k} が不一致")
+    field(reply, "evidence")
+    ctx.check("decide", reply, role)
+    require(reply.get("choice") in ("approve", "revise", "reject"), "判断待ち")
+    if reply["choice"] != "approve":
+        field(reply, "reason")
+    return {"branch": reply["choice"], "receipt": reply}
+
+
+async def handoff(ctx):
+    d = ctx.data
+    requested = {k: field(d, k) for k in ("target", "sha256", "approver")}
+    checked = await approval(Step(ctx.library, ctx.key, requested))
+    if checked["branch"] != "approve":
+        return checked
+    if "previous" in d:
+        require(d["previous"].get("receipt") == checked["receipt"], "証跡が一致しません")
+    stage = field(d, "stage")
+    events = await ctx.read("instructions", target=d["target"], sha256=d["sha256"], stage=stage)
+    latest = {}
+    for event in events["entries"]:
+        name = field(event, "id")
+        require(event.get("stage") == stage, "適用工程が不一致")
+        ctx.check("issue", event, field(event, "issuer"))
+        if event.get("action") == "revoke":
+            ctx.check("revoke", event, event["issuer"])
+        require(
+            event["target"] == d["target"] and event["sha256"] == d["sha256"], "指示の版が不一致"
+        )
+        require(type(event["version"]) is int and event["version"] > 0, "指示の版が不正")
+        old = latest.get(name)
+        if old and old["version"] == event["version"]:
+            require(old == event, "指示が競合しています")
+        require(not old or old["version"] <= event["version"], "指示順が不正です")
+        if not old or old["version"] < event["version"]:
+            latest[name] = event
+    active = []
+    for event in latest.values():
+        if event.get("expires") is not None and event["expires"] <= ctx.library.clock():
+            continue
+        action = event["action"]
+        if action == "revoke":
+            ctx.check("revoke", event, event["issuer"])
+            continue
+        if action == "await_approval" and event.get("approver") == d["approver"]:
+            continue
+        require(action == "proceed", "独立の停止命令が有効です")
+        active.append(event)
+    require(len(active) == 1, "指示が欠落または競合しています")
+    ctx.check(
+        "receive", {"instruction": active[0], "receipt": checked["receipt"]}, field(d, "recipient")
+    )
+    delivery = await ctx.effect(
+        "deliver",
+        "deliver",
+        instruction=active[0],
+        receipt=checked["receipt"],
+        recipient=field(d, "recipient"),
+    )
+    return {**checked, "instruction": active[0], "delivery": delivery}
+
+
+async def consult(ctx):
+    return {
+        "answer": await ctx.effect(
+            "ask", "consult", role=field(ctx.data, "role"), question=field(ctx.data, "question")
+        )
+    }
+
+
+async def meeting(ctx):
+    d = ctx.data
+    people = members(d, "members")
+    chair = field(d, "chair")
+    topic = field(d, "topic")
+    opinions = {}
+    for p in people:
+        opinion = await ctx.effect(
+            "opinion:" + p, "opinion", role=p, topic=topic, actuals=d.get("actuals")
+        )
+        opinions[p] = field(opinion, "text")
+    proposals = {}
+    for p in people:
+        proposal = await ctx.effect(
+            "proposal:" + p, "proposal", role=p, topic=topic, opinions=opinions
+        )
+        text = field(proposal, "text")
+        require(
+            text.strip().lower() not in ("yes", "no", "賛成", "反対", "同意"), "統合案が必要です"
+        )
+        proposals[p] = text
+    ctx.check("chair", d, chair)
+    summary = await ctx.effect(
+        "chair", "chair", role=chair, topic=topic, opinions=opinions, proposals=proposals
+    )
+    field(summary, "conclusion")
+    field(summary, "reason")
+    record = {
+        "topic": topic,
+        "chair": chair,
+        "opinions": opinions,
+        "proposals": proposals,
+        "summary": summary,
+    }
+    minutes = await ctx.effect("minutes", "minutes", record=record, organizer=field(d, "organizer"))
+    field(minutes, "ref")
+    return {"minutes": minutes, "record": record, "branch": "report"}
+
+
+async def instruction(ctx):
+    d = ctx.data
+    recipient = field(d, "recipient")
+    issued = await ctx.effect("issue", "issue", recipient=recipient, instruction=d["instruction"])
+    ref = field(issued, "ref")
+    report = await ctx.read("report_status", recipient=recipient, instruction=ref)
+    require(report.get("instruction") == ref and report.get("actor") == recipient, "報告未着")
+    ctx.check("report", report, recipient)
+    field(report, "ref")
+    return {"instruction": issued, "report": report}
+
+
+async def report(ctx):
+    return {
+        "report": await ctx.effect(
+            "report",
+            "report",
+            recipient=field(ctx.data, "recipient"),
+            instruction=field(ctx.data, "instruction"),
+            result=ctx.data["result"],
+        )
+    }
+
+
+async def review(ctx):
+    d = ctx.data
+    reviewer = field(d, "reviewer")
+    require(reviewer != field(d, "author"), "作成者は自己検証できません")
+    conditions = members(d, "conditions")
+    ctx.check("review", d, reviewer)
+    params = {"role": reviewer, "artifact": d["artifact"], "conditions": conditions}
+    if "previous" in d:
+        params.update(previous=d["previous"], diff=d["diff"], impact=d["impact"])
+    answer = await ctx.effect("review", "review", **params)
+    checks = answer.get("checks", {})
+    if (
+        not isinstance(checks, dict)
+        or set(checks) != set(conditions)
+        or any(v not in ("pass", "fail", "unknown") for v in checks.values())
+    ):
+        return {"state": "failed", "reason": "format", "response": answer}
+    if "previous" in d:
+        old = {k for k, v in d["previous"]["checks"].items() if v != "pass"}
+        require(old <= set(answer.get("disposition", {})), "前回指摘の回答不足")
+    return {
+        "branch": "pass" if all(v == "pass" for v in checks.values()) else "revise",
+        "review": answer,
+    }
+
+
+async def quality(ctx):
+    d = ctx.data
+    previous = None
+    artifact = None
+    author = field(d, "author")
+    require(author != field(d, "reviewer") and author != field(d, "inspector"), "独立性が必要です")
+    for index in range(d.get("limit", 3)):
+        created = await ctx.effect(
+            f"create:{index}",
+            "create",
+            author=author,
+            task=d["task"],
+            previous=artifact,
+            feedback=previous,
+        )
+        artifact = {k: field(created, k) for k in ("target", "sha256")}
+        params = {
+            "artifact": artifact,
+            "author": author,
+            "reviewer": d["reviewer"],
+            "conditions": d["conditions"],
+        }
+        if previous:
+            params.update(
+                previous=previous, diff=field(created, "diff"), impact=field(created, "impact")
+            )
+        result = await ctx.child(f"review:{index}", "review", params)
+        if result["state"] != "completed":
+            return result
+        if result["branch"] == "pass":
+            receipt = await ctx.child(
+                f"inspect:{index}", "acceptance", dict(**artifact, approver=d["inspector"])
+            )
+            return {**receipt, "artifact": artifact, "review": result["review"]}
+        previous = result["review"]
+    return {"state": "held", "reason": "修正回数の上限", "partial": artifact}
+
+
+async def acceptance(ctx):
+    return await approval(Step(ctx.library, ctx.key, dict(ctx.data, purpose="acceptance")))
+
+
+async def wait(ctx):
+    job = field(ctx.data, "job")
+    with ctx.library.store.transaction() as db:
+        last = json.loads(ctx.library.store.row(db, ctx.key)["result"] or "{}")
+    if last.get("due", 0) > ctx.library.clock():
+        return last
+    status = await ctx.read("status", job=job)
+    state = status.get("status")
+    require(status.get("job") == job, "照会対象が不一致")
+    if state == "running":
+        delay = status.get("after")
+        require(type(delay) in (int, float) and 0 < delay < 1e10, "次回照会時刻が不正です")
+        return {"state": "held", "job": job, "due": ctx.library.clock() + delay, "progress": status}
+    if state == "finished":
+        return {"job": job, "output": status}
+    if state in ("failed", "stopped"):
+        return {"state": "failed", "job": job, "output": status}
+    return {"state": "unknown", "job": job}
+
+
+async def recover(ctx):
+    ref = field(ctx.data, "request")
+    status = await ctx.read("lookup", request=ref)
+    require(status.get("request") == ref and status.get("evidence"), "照合根拠が必要です")
+    if status["status"] == "absent":
+        return {"output": await ctx.effect("retry", "retry", request=ref, task=ctx.data["task"])}
+    if status["status"] == "finished":
+        return {"output": status}
+    if status["status"] == "running":
+        return await ctx.child("wait", "wait", {"job": field(status, "job")})
+    return {"state": "unknown", "request": ref}
+
+
+async def budget(ctx):
+    needs = ctx.data["needs"]
+    return {"forecast": await ctx.read("forecast", needs=needs)}
+
+
+async def adjustment(ctx):
+    request = ctx.data["request"]
+    kind = request["kind"]
+    require(kind in ("transfer", "grant"), "配分操作が不正です")
+    if kind == "transfer":
+        from .budgets import amount
+
+        require(
+            field(request, "source") != field(request, "destination")
+            and amount(request["amount"]) > 0,
+            "配分額・配分先が不正です",
+        )
+        field(request, "unit")
+    decision = await approval(
+        Step(
+            ctx.library,
+            ctx.key,
+            {
+                "target": field(request, "contract"),
+                "sha256": digest(request),
+                "approver": field(ctx.data, "approver"),
+                "purpose": kind,
+            },
+        )
+    )
+    if decision["branch"] != "approve":
+        return decision
+    return {
+        **decision,
+        "adjustment": await ctx.effect(
+            "adjust", kind, request=request, receipt=decision["receipt"]
+        ),
+    }
+
+
+async def funded(ctx):
+    d = ctx.data
+    event = digest(["budget", ctx.key])
+    if "request" in d:
+        result = await ctx.child(
+            "adjust", "adjustment", {"request": d["request"], "approver": d["approver"]}
+        )
+        if result["state"] != "completed" or result["branch"] != "approve":
+            return result
+    reservation = await ctx.effect("reserve", "reserve", event=event, needs=d["needs"])
+    spec = d["work"]
+    work = await ctx.child("work", spec["name"], spec["inputs"], spec["version"])
+    if work["state"] not in FINAL:
+        return {**work, "reservation": reservation}
+    actual = await ctx.read("usage", event=event, work=work)
+    settlement = await ctx.effect(
+        "settle", "settle", event=event, actual=actual["actual"], source=field(actual, "source")
+    )
+    return {**work, "reservation": reservation, "settlement": settlement}
+
+
+async def machine(ctx):
+    d = ctx.data
+    machine = field(d, "machine")
+    agents = members(d, "agents")
+    stages = {}
+
+    async def perform(stage, role=None, **extra):
+        params = dict(machine=machine, plan=d["plan"], agents=agents, role=role, **extra)
+        if role:
+            ctx.check(stage, params, role)
+        key = stage if not role else stage + ":" + role
+        answer = await ctx.effect(key, stage, statuses=("ok", "failed"), **params)
+        stages[key] = answer
+        if answer.get("status") not in ("ok", "failed"):
+            raise Unknown(key)
+        return answer["status"] == "ok"
+
+    for stage in ("diagnose", "base", "connect", "definitions", "common"):
+        if not await perform(stage) and (
+            stage != "common"
+            or not stages[stage].get("recoverable")
+            or not await perform("repair", agents[0], failure=stages[stage])
+        ):
+            return {"state": "failed", "stages": stages}
+    for role in agents:
+        if not await perform("individual", role):
+            return {"state": "failed", "stages": stages}
+    return {"state": "completed" if await perform("test") else "failed", "stages": stages}
+
+
+async def deploy(ctx):
+    machines = ctx.data["machines"]
+    require(isinstance(machines, dict) and machines, "対象がありません")
+    plan = field(ctx.data, "plan")
+    calls = [
+        ctx.child(m, "machine", {"machine": m, "agents": agents, "plan": plan})
+        for m, agents in machines.items()
+    ]
+    result = combine(dict(zip(machines, await ctx.parallel(calls), strict=True)))
+    if result["state"] == "completed":
+        applied = await ctx.effect("apply", "apply", plan=plan, machines=machines)
+        result["applied"] = applied
+        require(applied.get("plan") == plan, "適用版が一致しません")
+    return result
+
+
+async def bootstrap(ctx):
+    return {"deployment": await ctx.effect("bootstrap", "bootstrap", plan=field(ctx.data, "plan"))}
+
+
+async def retrospective(ctx):
+    d = ctx.data
+    actuals = await ctx.read("actuals", period=field(d, "period"))
+    ref = field(actuals, "ref")
+    discussion = await ctx.child("discuss", "meeting", dict(d["meeting"], actuals=ref))
+    if discussion["state"] != "completed":
+        return discussion
+    proposal = await ctx.effect("proposal", "draft", actuals=ref, minutes=discussion["minutes"])
+    field(proposal, "target")
+    field(proposal, "sha256")
+    return {"proposal": proposal, "minutes": discussion["minutes"], "baseline": ref}
+
+
+async def change(ctx):
+    d = ctx.data
+    proposal = d["proposal"]
+    result = await approval(
+        Step(
+            ctx.library,
+            ctx.key,
+            {
+                "target": proposal["target"],
+                "sha256": proposal["sha256"],
+                "approver": d["approver"],
+                "purpose": "change",
+            },
+        )
+    )
+    if result["branch"] != "approve":
+        return result
+    applied = await ctx.effect("change", "change", proposal=proposal, receipt=result["receipt"])
+    require(all(applied.get(k) == proposal[k] for k in ("target", "sha256")), "変更適用版の不一致")
+    return {**result, "applied": applied}
+
+
+async def improve(ctx):
+    d = ctx.data
+    draft = await ctx.child("collect", "retrospective", d["retrospective"])
+    if draft["state"] != "completed":
+        return draft
+    decision = await ctx.child(
+        "apply", "change", {"proposal": draft["proposal"], "approver": d["approver"]}
+    )
+    if decision["state"] != "completed" or decision["branch"] != "approve":
+        return decision
+    evaluation = await ctx.read("measure", baseline=draft["baseline"], applied=decision["applied"])
+    field(evaluation, "ref")
+    return {"draft": draft, "decision": decision, "evaluation": evaluation}
+
+
+DEFINITIONS = {
+    fn.__name__: fn
+    for fn in (
+        sequence,
+        distribute,
+        approval,
+        handoff,
+        consult,
+        meeting,
+        instruction,
+        report,
+        review,
+        quality,
+        acceptance,
+        wait,
+        recover,
+        budget,
+        adjustment,
+        funded,
+        machine,
+        deploy,
+        bootstrap,
+        retrospective,
+        change,
+        improve,
+    )
+}
+
+DEFINITIONS = MappingProxyType(DEFINITIONS)
