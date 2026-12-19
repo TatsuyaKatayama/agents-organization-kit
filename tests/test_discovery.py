@@ -72,6 +72,26 @@ class DiscoveryTest(fixtures.OrganizationCase):
             interact(self.org, start["job"], "secretary", action, start["event"], "ok")
         return start["job"]
 
+    def test_concepts(self):
+        from agokit.knowledge import reading
+
+        for bad in ("MINT-01", ["unknown"], ["MINT-01", "MINT-01"]):
+            with self.assertRaises(ValueError):
+                self.draft(concept_ids=bad)
+        token = self.draft(
+            concept_ids=["MINT-07", "COORD-01"], technical_uses=["SSH"], excerpt=reading("MINT-07")
+        )
+        self.run_pub(token, self.approve(token))
+
+        def find(q):
+            return self.service.search_docs(self.ctx, q)["status"]
+
+        self.assertEqual(find("相互調整 & SSH"), "ok")
+        self.assertEqual(find("COORD-01 & MINT-07"), "ok")
+        self.assertEqual(find("相互調整 & GPU"), "empty")
+        self.admin.revoke(token)
+        self.assertEqual(find("相互調整"), "empty")
+
     def test_doc(self):
         token = self.draft()
 
@@ -136,6 +156,8 @@ class DiscoveryTest(fixtures.OrganizationCase):
             kind="workflow",
             excerpt="",
             aliases=["利用"],
+            concept_ids=["MINT-07", "COORD-01"],
+            technical_uses=["SSH"],
             related=["secret"],
             example="use",
             constraints="review",
@@ -145,6 +167,13 @@ class DiscoveryTest(fixtures.OrganizationCase):
         self.assertEqual(found["items"][0]["name"], "sample")
         detail = self.service.inspect_capability(self.ctx, "sample", "v1")["items"][0]
         self.assertEqual((detail["related"], detail["example"]), ([], "use"))
+        self.assertEqual(detail["concept_ids"], ["MINT-07", "COORD-01"])
+        self.assertEqual(
+            self.service.search_capabilities(self.ctx, "相互調整 & SSH")["status"], "ok"
+        )
+        self.denied.add("discovery.read.sample")
+        self.assertEqual(self.service.search_capabilities(self.ctx, "MINT-07")["status"], "empty")
+        self.denied.clear()
         self.assertEqual(
             self.service.inspect_capability(self.ctx, "sample", "old")["status"], "unavailable"
         )

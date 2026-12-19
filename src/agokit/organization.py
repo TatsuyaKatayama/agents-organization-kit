@@ -113,6 +113,9 @@ def _prepare(root: Path, organization_name: str) -> None:
     (root / "organization.yaml").write_text(
         yaml.safe_dump(config, allow_unicode=True), encoding="utf-8"
     )
+    from .design_cli import install
+
+    install(Organization.load(root, draft=True))
 
 
 def read_markdown(path: Path) -> tuple[dict, str]:

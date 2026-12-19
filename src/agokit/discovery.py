@@ -28,6 +28,24 @@ def normalize(value):
 
 
 def score(query, item):
+    # Preserve literal aliases containing an ampersand.
+    direct = term_score(query, item)
+    if direct is not None or " & " not in query:
+        return direct
+    ranks = [term_score(term.strip(), item) for term in query.split(" & ")]
+    return None if None in ranks else max(ranks)
+
+
+def term_score(query, item):
+    if not query:
+        return None
+    for word in (
+        *item.get("concept_ids", ()),
+        *item.get("technical_uses", ()),
+        *(c["name"] for c in item.get("concepts", ())),
+    ):
+        if query in normalize(word):
+            return 0 if query == normalize(word) else 1
     name = normalize(item["name"])
     if name == query or any(normalize(a) == query for a in item["aliases"]):
         return 0
@@ -239,6 +257,9 @@ class DiscoveryService:
                         "example",
                     )
                 }
+                for attr in ("concept_ids", "technical_uses"):
+                    if data.get(attr):
+                        value[attr] = data[attr]
                 value["related"] = [r for r in data["related"] if r in items]
                 value["origin"] = {
                     "definition": data["source"]["hash"],
@@ -246,10 +267,18 @@ class DiscoveryService:
                 }
                 value["description"] = data["source"].get("description", "")
                 result = bounded([value])
-                for field in ("related", "description", "example", "constraints", "tests"):
+                for field in (
+                    "related",
+                    "description",
+                    "example",
+                    "constraints",
+                    "tests",
+                    "technical_uses",
+                    "concept_ids",
+                ):
                     if result["items"]:
                         break
-                    value.pop(field)
+                    value.pop(field, None)
                     result = bounded([value])
                     result["truncated"] = True
             else:

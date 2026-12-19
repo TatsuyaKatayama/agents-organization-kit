@@ -157,7 +157,12 @@ class PublicationRegistry:
         constraints="",
         example="",
         excerpt="",
+        concept_ids=(),
+        technical_uses=(),
     ):
+        from .knowledge import attributes
+
+        tags = attributes(concept_ids, technical_uses)
         validate_id(name)
         require(kind in ("tool", "workflow", "skill", "doc"))
         require(all(text(v) for v in (version, category, purpose, tests)))
@@ -202,6 +207,7 @@ class PublicationRegistry:
                 "purpose": purpose,
                 "tests": tests,
                 "aliases": list(aliases),
+                **tags,
                 "related": [validate_id(r) for r in related],
                 "constraints": constraints,
                 "example": example,
