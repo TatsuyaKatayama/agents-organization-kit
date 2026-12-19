@@ -19,6 +19,7 @@ DDL = (
     """CREATE TABLE IF NOT EXISTS service_slots(schedule TEXT,stamp REAL,run TEXT UNIQUE,PRIMARY KEY(schedule,stamp))""",
     """CREATE TABLE IF NOT EXISTS service_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,project TEXT,run TEXT,kind TEXT,at REAL,data TEXT,notify INTEGER)""",
     """CREATE INDEX IF NOT EXISTS service_stream ON service_events(project,seq)""",
+    """CREATE TABLE IF NOT EXISTS service_signatures(hook TEXT,run TEXT,signature TEXT,PRIMARY KEY(hook,run))""",
     """CREATE TABLE IF NOT EXISTS service_triggers(id TEXT PRIMARY KEY,spec TEXT,signature TEXT,enabled INTEGER)""",
 )
 
@@ -155,6 +156,14 @@ class Queue:
         finally:
             self.db.execute("RELEASE delivery")
 
+    def verify_target(self, spec):
+        from .service_runtime import pinned
+
+        check(
+            spec.get("pin") == pinned(self.ledger, spec["request"]),
+            "手順版が変わりました。再登録してください",
+        )
+
     def emit(self, key, kind, data):
         row = self.get(key)
         spec = json.loads(row["request"])
@@ -203,20 +212,25 @@ class Queue:
                     if k not in ("after", "at", "due", "estimated_remaining_seconds")
                 }
             signature = digest([key, kind, value])
-            if hook["signature"] == signature:
+            if self.db.execute(
+                "SELECT 1 FROM service_signatures WHERE hook=? AND run=? AND signature=?",
+                (hook["id"], key, signature),
+            ).fetchone():
                 continue
             if self.ops.row()["state"] != "open":
                 continue
             req = rule["request"]
             payload = {"seq": seq, "kind": kind, "run": key}
             with self.delivery(project, hook["id"], "trigger"):
+                self.verify_target(rule)
                 self.enqueue(
                     {**req, "inputs": {**req["inputs"], "event": payload}},
                     origin=hook["id"],
                     internal="event:" + digest([hook["id"], seq]),
                 )
                 self.db.execute(
-                    "UPDATE service_triggers SET signature=? WHERE id=?", (signature, hook["id"])
+                    "INSERT OR REPLACE INTO service_signatures VALUES(?,?,?)",
+                    (hook["id"], key, signature),
                 )
 
     def trigger(self, spec):
@@ -231,7 +245,7 @@ class Queue:
         )
         from .service_runtime import pinned
 
-        pinned(self.ledger, spec["request"])
+        spec = {**spec, "pin": pinned(self.ledger, spec["request"])}
         self.db.execute(
             "INSERT INTO service_triggers VALUES(?,?,NULL,1) ON CONFLICT(id) DO UPDATE SET spec=excluded.spec,enabled=1",
             (spec["id"], encode(spec)),
@@ -266,10 +280,27 @@ class Queue:
             check(state not in (*FINAL, "unknown"), "取消不可または要照合")
             self.db.execute("UPDATE service_runs SET cancel=1 WHERE id=?", (key,))
             if state != "running":
-                if state == "queued" and row["result"] is None:
+                if not self.db.execute(
+                    "SELECT 1 FROM service_events WHERE run=? AND kind='running'", (key,)
+                ).fetchone():
                     self.move(key, "cancelled", {})
                 else:
                     self.move(key, "waiting", {"cancel_requested": True}, self.clock())
+        elif action == "stopped":
+            check(
+                row["cancel"] and state in ("held", "unknown") and evidence and evidence.strip(),
+                "取消保留と停止・精算の根拠が必要です",
+            )
+            if row["resume"] is not None:
+                check(
+                    self.ledger._job(row["resume"])["state"] in FINAL,
+                    "委託先の停止を確認してください",
+                )
+            self.move(
+                key,
+                "cancelled",
+                {"evidence": evidence, "previous": json.loads(row["result"] or "{}")},
+            )
         elif action == "resume":
             check(state == "held", "保留以外は再開できません")
             self.db.execute(
@@ -342,7 +373,7 @@ class Queue:
             validate_request(spec["request"])
             from .service_runtime import pinned
 
-            pinned(self.ledger, spec["request"])
+            spec = {**spec, "pin": pinned(self.ledger, spec["request"])}
             check(
                 self.db.execute(
                     "SELECT 1 FROM projects WHERE id=?", (spec["request"]["project"],)
@@ -383,6 +414,7 @@ class Queue:
                 continue
             spec = json.loads(row["spec"])
             with self.delivery(spec["request"]["project"], key, "schedule"):
+                self.verify_target(spec)
                 slots, nxt = occurrences(
                     spec["rule"], row["due"], now, interrupted=interrupted or row["blocked"]
                 )

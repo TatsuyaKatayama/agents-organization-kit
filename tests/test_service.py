@@ -342,5 +342,57 @@ def bindings(org, project):
             self.assertEqual(remote.call_args.args[2:], ("kill", "-0", "7"))
             remote.side_effect = [missing, b"", CalledProcessError(1, "kill")]
             self.assertEqual(observe(org, "demo", "42", args, 1)["status"], "unknown")
+            remote.side_effect = [missing, CalledProcessError(1, "test")]
+            self.assertEqual(observe(org, "demo", "42", args, 1)["status"], "unknown")
             remote.side_effect = [CalledProcessError(255, "ssh")]
             self.assertIn("issue", observe(org, "demo", "42", args, 2))
+
+    def test_pin_and_interleaved_events(self):
+        from unittest.mock import patch
+
+        self.enable()
+        with connect(self.org) as db:
+            OperationService(db).start()
+            q = Queue(db, lambda: 100)
+            q.trigger({"id": "bot", "project": "demo", "request": self.spec, "events": ["waiting"]})
+            q.enqueue(self.spec)
+            q.enqueue(dict(self.spec, id="second"))
+            for i, k in enumerate(("calc", "second", "calc")):
+                q.move(k, "waiting", {"progress": {"progress": 0.5, "after": i + 1}}, 110)
+            self.assertEqual(
+                q.db.execute("SELECT count(*) FROM service_runs WHERE origin='bot'").fetchone()[0],
+                2,
+            )
+            q.schedule(
+                "daily",
+                "create",
+                {"request": self.spec, "rule": {"kind": "once", "at": "1970-01-01T00:00:10Z"}},
+            )
+            with patch("agokit.service_runtime.pinned", return_value="other"):
+                q.tick()
+            self.assertEqual(q.schedules()["items"][0]["state"], "paused")
+
+    def test_cancel_before_dispatch_and_after_change(self):
+        (self.root / "workflows/example.py").write_text("# never dispatched")
+        self.enable()
+        with connect(self.org) as db:
+            OperationService(db).start()
+            q = Queue(db)
+            q.enqueue(
+                dict(
+                    self.spec, procedure="workflow/example", inputs={"team": "dev", "task": "test"}
+                )
+            )
+            q.control("calc", "pause")
+            self.assertEqual(q.control("calc", "cancel")["state"], "cancelled")
+            q.enqueue(dict(self.spec, id="other"))
+            q.move("other", "running", {})
+            q.move("other", "held", {"reason": "approval"})
+            q.control("other", "cancel")
+            q.move("other", "held", {"reason": "構成版の変更"})
+            with self.assertRaises(ValueError):
+                q.control("other", "stopped", " ")
+            self.assertEqual(
+                q.control("other", "stopped", "remote stop and settlement receipt")["state"],
+                "cancelled",
+            )

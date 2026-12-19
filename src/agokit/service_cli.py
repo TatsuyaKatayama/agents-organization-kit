@@ -39,7 +39,7 @@ def register(commands):
         command(name).add_argument("key")
     p = command("reconcile")
     p.add_argument("key")
-    p.add_argument("outcome", choices=("absent", "confirmed"))
+    p.add_argument("outcome", choices=("absent", "confirmed", "stopped"))
     p.add_argument("--evidence", required=True)
     p.add_argument("--result", type=Path)
     p = command("schedule")
