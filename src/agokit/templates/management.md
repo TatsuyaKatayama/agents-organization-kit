@@ -17,6 +17,14 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
   `closing` は終了処理中。持越しと未停止の計算を伝え、必要に応じて同じ世代を指定して終了を再確認する。
 - `unknown` は元の処理を確認するまで保持する。終了操作で作業中の外部アプリや WSL 全体を停止しない。
 
+## 常駐プロセスへの委託
+
+- 管理構成では start の service.state が ready か確認する。stale なら status と要照合を確認し、常駐停止後に start する。旧世代の結果不明を再送しない。
+- `agokit --json service library` で手順を選び、名前を指定して必要な操作と入力を調べる。担当・上申先・予算と監視方法を決め、未登録の操作を補う。ツール経由では案件と閲覧権限を確認する。
+- `agokit --json service submit 依頼.json` の実行IDを案件に記録する。定期実行は `service schedule create 予定ID 予定.json` を使い、停止中の扱いを指定する。常時の確認は本体に任せ、秘書が参加する工程、異常、承認、照会時に限り内容を読む。
+- `service show 実行ID` で再開予定を、`service events 案件 --after 連番 --notifications` で通知を確認する。次の after を記録する。送信先を増やす前に閲覧権限と要約の必要性を検討する。
+- pause は中断点で保留。cancel 後は外部の停止と精算を確認する。停止確認は stopped、未実施の裏付けがある場合のみ absent、実施済みは confirmed を使い、管理者が service reconcile に証跡を指定する。未照合の間は別IDでも再投入しない。stop 後は handoff と未確定の予約を確認する。
+
 ## 担当者の追加と Python 手順の作成
 
 ユーザーがチーム作成を依頼したら目的、成果物、起案者、決裁者を整理する。

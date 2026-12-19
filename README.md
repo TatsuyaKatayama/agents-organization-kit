@@ -85,7 +85,7 @@ agokit ask checker-kiro "計算条件を確認してください" --project demo
 agokit stop --generation $run.generation --wait 10
 ```
 
-`start` は新しい業務の受付を開きます。秘書アプリは利用者が開き、KAS は依頼時に起動します。`stop` は受付を閉じ、承認待ちや未確認の計算枠を残します。`closing`（終了コード 2）の場合は処理の完了後に同じ世代で再確認してください。翌日は同じ組織で `agokit start` から再開します。
+管理構成の `start` は受付を開き、委託・定期実行を担当するローカルプロセスを起動します。[常駐実行の操作例](docs/常駐実行基盤の詳細設計.md#運用例)を参照してください。秘書アプリは利用者が開き、KAS は依頼時に起動します。`stop` は受付を閉じ、承認待ちや未確認の計算枠を残します。`closing`（終了コード 2）の場合は処理の完了後に同じ世代で再確認してください。翌日は同じ組織で `agokit start` から再開します。
 
 中断した依頼は `agokit --json status` の `pending` で確認します。元の処理が終了した根拠を得てから `agokit reconcile <呼出しID> --outcome failed --evidence "確認根拠"` で記録します。成功を確認したときは `succeeded` を使います。配置試験の照合には `--test` を付けて試験 ID を指定します。照合した試験を合格に切り替えることはできません。詳細は[運用設計](docs/共通ツール・スキル・ワークフロー設計.md#operations)を参照してください。
 
