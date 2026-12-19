@@ -43,6 +43,19 @@ class BootstrapTest(OrganizationCase):
             datetime.now(UTC) + timedelta(minutes=5),
         )
 
+    def test_stage(self):
+        def agent(t, r, token):
+            self.ready.add(r.name)
+            return True
+
+        with patch.object(self.parent, "agent", side_effect=agent) as run:
+            for phase, count in (("definitions", 0), ("common", 1), ("individual", 2), ("test", 2)):
+                result = self.parent.stage(self.parent.digest, phase)
+                self.assertFalse(result["applied"])
+                self.assertEqual(run.call_count, count)
+            self.parent.run(self.parent.digest)
+            self.assertEqual(run.call_count, 2)
+
     def test_install(self):
         def agent(t, r, token):
             self.ready.add(r.name)

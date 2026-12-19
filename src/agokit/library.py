@@ -572,7 +572,7 @@ async def wait(ctx):
         return {"job": job, "output": status}
     if state in ("failed", "stopped"):
         return {"state": "failed", "job": job, "output": status}
-    return {"state": "unknown", "job": job}
+    return {"state": "unknown", "job": job, "progress": status}
 
 
 async def recover(ctx):
@@ -749,6 +749,55 @@ async def improve(ctx):
     return {"draft": draft, "decision": decision, "evaluation": evaluation}
 
 
+async def external_job(ctx):
+    job = field(ctx.data, "job")
+    launch = await ctx.effect("submit", "submit", job=job, task=ctx.data["task"])
+    require(launch.get("job") == job, "投入先IDが一致しません")
+    result = await ctx.child("monitor", "wait", {"job": job}, "1")
+    return {**result, "launch": launch}
+
+
+async def prepare_monitor(ctx):
+    d = ctx.data
+    role = field(d, "role")
+    tool = field(d, "tool")
+    ctx.check("prepare_monitor", d, role)
+    identity = {"role": role, "tool": tool, "requirements": d["requirements"]}
+    probe = await ctx.effect("inspect", "inspect_monitor", **identity)
+    revision = probe.get("revision")
+    if not revision or d.get("repair"):
+        made = await ctx.effect("build", "build_monitor", **identity, previous=revision)
+        revision = field(made, "revision")
+    for case in ("normal", "missing", "invalid"):
+        test = await ctx.effect(case, "test_monitor", **identity, revision=revision, case=case)
+        require(test.get("passed") is True and test.get("revision") == revision, "監視試験に未合格")
+    registration = await ctx.effect("register", "register_monitor", **identity, revision=revision)
+    require(registration.get("revision") == revision, "登録版不一致")
+    return {"candidate": registration}
+
+
+async def user_workflow(ctx):
+    result = await ctx.effect("child", "workflow", **ctx.data)
+    if result.get("state") in (
+        "waiting",
+        "suspended",
+        "approval",
+        "owner_pending",
+        "running",
+    ) and result.get("job"):
+        current = await ctx.read("workflow_status", job=result["job"])
+        require(current.get("job") == result["job"], "子手順IDが不一致")
+        if current.get("state") not in ("completed", "failed", "cancelled"):
+            return {"state": "held", "job": result["job"], "reason": "子手順の完了待ち"}
+        result = current
+    return {
+        **result,
+        "state": "held"
+        if result.get("state") in ("waiting", "suspended", "approval")
+        else result.get("state", "completed"),
+    }
+
+
 DEFINITIONS = {
     fn.__name__: fn
     for fn in (
@@ -774,6 +823,9 @@ DEFINITIONS = {
         retrospective,
         change,
         improve,
+        external_job,
+        prepare_monitor,
+        user_workflow,
     )
 }
 

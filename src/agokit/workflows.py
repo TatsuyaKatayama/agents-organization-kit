@@ -257,6 +257,19 @@ class Context:
             with connect(self.org) as db:
                 db.close_session(sid)
 
+    async def standard(self, key, name, inputs, *, operations=None, authorize=None, check=None):
+        from .library_adapters import for_context
+        from .service_runtime import context_policy
+
+        self._current()
+        lib = for_context(
+            self,
+            authorize=authorize or context_policy(self),
+            operations=operations or {},
+            check=check,
+        )
+        return await lib.run(f"{self.job}:{key}", name, inputs)
+
     def note(self, text, artifact=None):
         self._current()
         with connect(self.org) as db:

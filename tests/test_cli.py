@@ -16,6 +16,21 @@ class OrganizationCase(unittest.TestCase):
         self.root = Path(tmp).resolve() / "解析組織"
         self.run_cli("init", str(self.root))
         self.enterContext(chdir(self.root))
+        self.addCleanup(self.close_worker)
+
+    def close_worker(self):
+        from agokit.operations import control
+        from agokit.organization import Organization
+        from agokit.service_worker import alive
+
+        if not (self.root / ".agokit/locks").exists():
+            return
+        try:
+            org = Organization.load(self.root)
+            if alive(org):
+                control(org, "stop", None, wait=2)
+        except (OSError, ValueError):
+            pass
 
     def run_cli(self, *args, error=False, exit_code=0):
         """Errors use stderr. Completed commands can report a negative outcome on stdout."""

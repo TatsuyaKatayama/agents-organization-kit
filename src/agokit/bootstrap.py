@@ -178,7 +178,8 @@ class Bootstrap:
             result == "ok" and self.driver.inspect(target, item) == "ok", "導入の検収が必要です"
         )
 
-    def child(self, machine):
+    def child(self, machine, through="individual"):
+        self.current()
         names = [n for n, m in self.machines.items() if m == machine]
         for name in names:
             target = self.targets[name]
@@ -187,21 +188,48 @@ class Bootstrap:
                     self.driver.environment(target, diagnose(target.remote)) is True,
                     "未対応環境です",
                 )
+            if through == "diagnose":
+                continue
             for r in self.items:
                 if r.deployment == name and r.phase == "base":
                     self.ensure(target, r)
             self.current()
+            if through == "base":
+                continue
             target = Deployment.load(self.version, name)
             self.targets[name] = target
             require(asyncio.run(probes.probe(target, "connect", None)), "構築用接続に失敗しました")
             self.current()
+            if through == "connect":
+                continue
             self.staged[name] = delivery._transfer(self.version, target, apply=True, stage=True)
+        if through in ("diagnose", "base", "connect", "definitions"):
+            return
         for phase in ("common", "individual"):
             for r in self.items:
                 if r.deployment in names and r.phase == phase:
                     self.ensure(self.targets[r.deployment], r)
 
+            if through == phase:
+                return
+
+    def stage(self, approved, through, *, machine=None):
+        """Verify earlier stages again, only installing missing requirements."""
+        require(
+            through
+            in ("diagnose", "base", "connect", "definitions", "common", "individual", "test"),
+            "未知の段階",
+        )
+        require(
+            machine is None or (machine in self.machines.values() and through != "test"),
+            "検証は全配置を指定してください",
+        )
+        return self._run(approved, through, machine)
+
     def run(self, approved):
+        return self._run(approved, "apply", None)
+
+    def _run(self, approved, through, machine):
         with claim_file(self.org, "bootstrap"):
             require(
                 approved == self.digest == self._digest() and datetime.now(UTC) < self.expires,
@@ -258,7 +286,11 @@ class Bootstrap:
                 )
             self.current()
             with ThreadPoolExecutor(max_workers=self.workers) as pool:
-                list(pool.map(self.child, sorted(set(self.machines.values()))))
+                targets = [machine] if machine is not None else sorted(set(self.machines.values()))
+                list(pool.map(lambda m: self.child(m, through), targets))
+            result = {"plan": approved, "through": through, "machines": targets, "applied": False}
+            if through not in ("test", "apply"):
+                return result
             service = SetupService(self.org)
             for name in self.machines:
                 self.current()
@@ -271,6 +303,8 @@ class Bootstrap:
                 )
             require(self.driver.sharing(self.targets) is True, "共有の権限検査に失敗")
             self.current()
+            if through == "test":
+                return result
             return service._apply(self.key, self.owner)
 
     def recover(self, approved, evidence, *, abort=False):

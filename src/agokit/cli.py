@@ -21,9 +21,10 @@ def parser():
     cli.add_argument("--version", action="version", version=version("agents-organization-kit"))
     cli.add_argument("--json", action="store_true", help="JSON で出力")
     commands = cli.add_subparsers(required=True)
-    from . import authoring, design_cli, environments, operations, publication, setup
+    from . import authoring, design_cli, environments, operations, publication, service_cli, setup
 
     design_cli.register(commands)
+    service_cli.register(commands)
 
     publication.register(commands)
     operations.register(commands)
