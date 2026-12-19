@@ -1,0 +1,245 @@
+import hashlib
+import json
+import time
+from pathlib import Path
+from unittest import TestCase
+
+from test_cli import OrganizationCase
+
+from agokit.configuration import snapshot
+from agokit.ledger import connect
+from agokit.library import DEFINITIONS
+from agokit.operations import OperationService
+from agokit.organization import Organization
+from agokit.scheduler import first, instant, occurrences
+from agokit.service_queue import Queue
+from agokit.service_runtime import CONTRACTS
+from agokit.service_worker import recover_runs
+
+
+class ClockTests(TestCase):
+    def test_calendar(self):
+        rule = {"kind": "weekly", "days": [6], "zone": "America/New_York", "time": "02:30"}
+        self.assertEqual(
+            first(rule, instant("2026-03-08T00:00:00Z")), instant("2026-03-15T06:30:00Z")
+        )
+        rule["time"] = "01:30"
+        at = instant("2026-11-01T05:30:00Z")
+        self.assertEqual(first(rule, at - 1), at)
+        self.assertEqual(occurrences(rule, at, at + 3601), ([at], instant("2026-11-08T06:30:00Z")))
+        r = {"kind": "monthly", "days": [31], "zone": "Asia/Tokyo", "time": "09:00"}
+        self.assertEqual(first(r, instant("2026-02-01T00:00:00Z")), instant("2026-03-31T00:00:00Z"))
+
+    def test_missed(self):
+        for policy, expected in [("skip", []), ("latest", [100]), ("sequential", [80, 90, 100])]:
+            self.assertEqual(
+                occurrences(
+                    {"kind": "interval", "seconds": 10, "missed": policy, "limit": 3},
+                    10,
+                    101,
+                    interrupted=True,
+                ),
+                (expected, 110),
+            )
+        self.assertEqual(occurrences({"kind": "once"}, 1, 1), ([1], None))
+        self.assertEqual(set(CONTRACTS), set(DEFINITIONS) | {"review-organization"})
+
+
+class ServiceTests(OrganizationCase):
+    def setUp(self):
+        super().setUp()
+        self.run_cli("project", "create", "demo")
+        self.file = Path("spec.json")
+        self.spec = {
+            "schema": 1,
+            "project": "demo",
+            "id": "calc",
+            "procedure": "standard/wait",
+            "inputs": {"job": "42"},
+            "monitor": {"file": "state.json", "artifact": "out", "interval": 1},
+        }
+        self.file.write_text(json.dumps(self.spec))
+        self.dir = self.root / "workspaces/demo"
+        self.dir.mkdir(exist_ok=True)
+
+    def enable(self):
+        self.org = snapshot(Organization.load(self.root))[0]
+        with connect(self.org) as db:
+            OperationService(db).configure(self.org.root.name)
+
+    def wait(self, key, state):
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            r = self.run_cli("service", "show", key)
+            if r["state"] == state:
+                return r
+            time.sleep(0.15)
+        self.fail(str(r))
+
+    def test_live(self):
+        self.enable()
+        one = self.run_cli("start")
+        self.assertEqual(one["service"]["pid"], self.run_cli("start")["service"]["pid"])
+        self.run_cli("service", "submit", str(self.file))
+        self.wait("calc", "waiting")
+        self.run_cli("service", "submit", str(self.file))
+        self.assertEqual(self.run_cli("stop", "--wait", "4")["state"], "closed")
+        (self.dir / "out").write_bytes(b"answer")
+        (self.dir / "state.json").write_text(
+            json.dumps(
+                {"job": "42", "status": "finished", "sha256": hashlib.sha256(b"answer").hexdigest()}
+            )
+        )
+        self.run_cli("start")
+        result = self.wait("calc", "completed")
+        self.assertEqual(result["generation"], 2)
+        events = self.run_cli("service", "events", "demo")
+        self.assertEqual(sum(e["kind"] == "handoff" for e in events["events"]), 1)
+        self.assertEqual(sum(e["kind"] == "queued" for e in events["events"]), 1)
+        self.assertFalse(
+            self.run_cli("service", "events", "demo", "--after", str(events["after"]))["events"]
+        )
+
+    def test_queue(self):
+        self.enable()
+        with connect(self.org) as db:
+            OperationService(db).start()
+            q = Queue(db, lambda: 100)
+            q.enqueue(self.spec)
+            with self.assertRaises(ValueError):
+                q.enqueue(dict(self.spec, schema=2))
+            with self.assertRaises(ValueError):
+                q.enqueue(dict(self.spec, inputs={}))
+            q.schedule(
+                "daily",
+                "create",
+                {
+                    "request": self.spec,
+                    "rule": {"kind": "interval", "seconds": 10, "at": "1970-01-01T00:00:10Z"},
+                },
+            )
+            q.tick()
+            q.tick()
+            self.assertEqual(q.db.execute("SELECT count(*) FROM service_slots").fetchone()[0], 1)
+            q.move("calc", "running", {})
+            recover_runs(q)
+            self.assertEqual(q.show("calc")["state"], "unknown")
+            with self.assertRaises(ValueError):
+                q.control("calc", "resume")
+            q.control("calc", "absent", "checked")
+            q.control("calc", "resume")
+            self.assertEqual(q.show("calc")["state"], "queued")
+            q.control("calc", "pause")
+            self.assertEqual(q.show("calc")["state"], "held")
+            with self.assertRaises(ValueError):
+                q.events("demo", authorize=lambda *_: False)
+
+    def test_notification(self):
+        self.enable()
+        with connect(self.org) as db:
+            OperationService(db).start()
+            q = Queue(db)
+            q.trigger({"id": "bot", "project": "demo", "request": self.spec, "events": ["waiting"]})
+            q.enqueue(dict(self.spec, notify={"percent": 10}))
+            for v in (0.1, 0.1, 0.15, 0.2):
+                q.move("calc", "waiting", {"progress": {"progress": v}}, 110)
+            notifications = q.events("demo", notifications=True)["events"]
+            self.assertEqual(sum(e["kind"] == "waiting" for e in notifications), 2)
+            self.assertEqual(
+                q.db.execute("SELECT count(*) FROM service_runs WHERE origin='bot'").fetchone()[0],
+                3,
+            )
+
+    def test_effect_recovery(self):
+        (self.root / "workflows/service_bindings.py").write_text("""
+def bindings(org, project):
+    async def submit(data, key):
+        with (org.workspace(project)/"sent").open("a") as f:
+            f.write(key+";")
+        raise RuntimeError("lost reply")
+    return {"authorize":lambda *_:True,"operations":{"submit":submit}}
+""")
+        self.enable()
+        self.run_cli("start")
+        self.file.write_text(
+            json.dumps(
+                dict(
+                    self.spec,
+                    procedure="standard/external_job",
+                    inputs={"job": "42", "task": "solve"},
+                )
+            )
+        )
+        self.run_cli("service", "submit", str(self.file))
+        self.wait("calc", "unknown")
+        self.run_cli("service", "resume", "calc", error=True)
+        self.file.write_text(json.dumps({"job": "42"}))
+        self.run_cli(
+            "service",
+            "reconcile",
+            "calc",
+            "confirmed",
+            "--evidence",
+            "remote receipt",
+            "--result",
+            str(self.file),
+        )
+        self.run_cli("service", "resume", "calc")
+        self.wait("calc", "waiting")
+        self.assertEqual((self.dir / "sent").read_text().count(";"), 1)
+        self.run_cli("service", "cancel", "calc")
+        self.assertTrue(self.wait("calc", "held")["cancel"])
+
+    def test_isolation(self):
+        from unittest.mock import patch
+
+        self.enable()
+        with connect(self.org) as db:
+            OperationService(db).start()
+            q = Queue(db, lambda: 100)
+            q.enqueue(self.spec)
+            q.trigger({"id": "bot", "project": "demo", "request": self.spec, "events": ["waiting"]})
+            q.schedule(
+                "daily",
+                "create",
+                {"request": self.spec, "rule": {"kind": "once", "at": "1970-01-01T00:00:10Z"}},
+            )
+            with patch("agokit.service_runtime.pinned", side_effect=ValueError("removed")):
+                q.tick()
+                q.move("calc", "waiting", {"progress": 0.5}, 102)
+            self.assertEqual(q.schedules()["items"][0]["state"], "paused")
+            self.assertEqual(q.db.execute("SELECT enabled FROM service_triggers").fetchone()[0], 0)
+            self.assertEqual(q.show("calc")["state"], "waiting")
+            self.assertEqual(q.db.execute("SELECT count(*) FROM service_slots").fetchone()[0], 0)
+            self.assertEqual(sum(e["kind"] == "held" for e in q.events("demo")["events"]), 2)
+
+    def test_crash_generation(self):
+        self.enable()
+        with connect(self.org) as db:
+            ops = OperationService(db)
+            ops.start()
+            q = Queue(db)
+            q.enqueue(self.spec)
+            q.move("calc", "running", {})
+            db.db.execute("INSERT INTO service_worker VALUES(1,1,123,0,'dead')")
+        self.assertEqual(self.run_cli("start")["generation"], 2)
+        self.wait("calc", "unknown")
+
+    def test_tools(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from agokit.service_cli import service_tools
+
+        self.enable()
+        ctx = SimpleNamespace(
+            organization_id=self.org.name, config_version=self.org.root.name, project_id="demo"
+        )
+        for allowed in [True, False]:
+            tools = service_tools(self.org, "v1", lambda *_args, ok=allowed: ok)
+            call = tools.tools["service_events"].binding.function
+            if allowed:
+                self.assertEqual(asyncio.run(call(ctx))["events"], [])
+            else:
+                with self.assertRaises(ValueError):
+                    asyncio.run(call(ctx))

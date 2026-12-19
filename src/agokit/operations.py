@@ -134,7 +134,12 @@ class OperationService:
                 "closing": "agokit stop --generation " + str(row["generation"]),
             }[row["state"]]
         )
+        from .service_worker import status as worker_status
+
         return {
+            "service": worker_status(self.db, row["generation"])
+            if row["state"] != "closed"
+            else {"state": "offline"},
             **availability,
             "organization_id": row["organization"],
             "generation": row["generation"],
@@ -162,6 +167,17 @@ class OperationService:
             "UPDATE operation_calls SET state='cancelled',updated=? WHERE generation=? AND state='reserved'",
             (now(), row["generation"]),
         )
+        from .service_queue import Queue, installed
+
+        if (
+            installed(self.db)
+            and self.db.execute("SELECT 1 FROM service_runs WHERE state='running'").fetchone()
+        ):
+            from .service_worker import alive, recover_runs
+
+            if alive(self.ledger.org):
+                return
+            recover_runs(Queue(self.ledger))
         if (
             not self.db.execute(
                 "SELECT 1 FROM operation_calls WHERE state='sending' LIMIT 1"
@@ -174,6 +190,26 @@ class OperationService:
             AND NOT EXISTS (SELECT 1 FROM external_work e WHERE e.job=j.id AND e.attempt=j.current_attempt
             AND e.state IN ('running','stopping') AND e.recovery!='') LIMIT 1""").fetchone()
         ):
+            if installed(self.db):
+                q = Queue(self.ledger)
+                for run in self.db.execute(
+                    "SELECT * FROM service_runs WHERE state IN ('waiting','held','unknown')"
+                ).fetchall():
+                    req = json.loads(run["request"])
+                    q.emit(
+                        run["id"],
+                        "handoff",
+                        {
+                            "owner": self.ledger.org.secretary,
+                            "generation": row["generation"],
+                            "state": run["state"],
+                            "due": run["due"],
+                            "monitor": req.get("monitor"),
+                            "recovery": "start" if run["state"] == "waiting" else "service show",
+                            "reservation_run": run["id"],
+                            "last": json.loads(run["result"] or "{}"),
+                        },
+                    )
             self._move(row, "closed")
 
     def start(self, command_id=None):
@@ -211,7 +247,22 @@ class OperationService:
             self._verify(row)
             if row["state"] == "closing":
                 raise OnHold("終了処理中です。agokit stop を再実行してください。")
+            from .service_queue import installed
+            from .service_worker import alive
+
             if row["state"] == "closed":
+                self._move(row, "open")
+            elif (
+                installed(self.db)
+                and self.db.execute(
+                    "SELECT 1 FROM service_worker WHERE generation=?", (row["generation"],)
+                ).fetchone()
+                and not alive(self.ledger.org)
+            ):
+                if self.db.execute(
+                    "SELECT 1 FROM operation_calls WHERE state IN ('sending','reserved')"
+                ).fetchone():
+                    raise OnHold("旧世代の通信を照合してください")
                 self._move(row, "open")
         else:
             if row["state"] == "open":
@@ -253,6 +304,10 @@ def control(org, action, command_id, *, generation=None, wait=0):
         result = (
             service.start(command_id) if action == "start" else service.stop(generation, command_id)
         )
+    from .service_worker import alive, ensure
+
+    if action == "start" and result["state"] == "open":
+        ensure(org, result["generation"])
     while result["state"] == "closing" and time.monotonic() < deadline:
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
         with connect(org) as ledger:
@@ -269,4 +324,16 @@ def control(org, action, command_id, *, generation=None, wait=0):
                     "UPDATE operation_commands SET result=? WHERE id=?",
                     (json.dumps(result), result["command_id"]),
                 )
+    if action == "start":
+        with connect(org) as db:
+            srv = OperationService(db)
+            if srv.row()["generation"] == result["generation"]:
+                result["service"] = srv.status()["service"]
+    elif result["state"] == "closed":
+        end = time.monotonic() + 3
+        while alive(org) and time.monotonic() < end:
+            with connect(org) as db:
+                if OperationService(db).row()["generation"] != result["generation"]:
+                    break
+            time.sleep(0.05)
     return result
