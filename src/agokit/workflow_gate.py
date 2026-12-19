@@ -41,7 +41,7 @@ def validate_policy(step, roles, steps=None):
         return
     require(
         step["kind"] == "meeting"
-        and set(p)
+        and set(p) - ({"recorder", "decision_maker"} if step.get("gate_version") == 2 else set())
         == {
             "seconds",
             "members",
@@ -93,9 +93,19 @@ def assignments(org, team, step):
     else:
         agents = [team.agent(org, k) for k in p["members"]]
         require(len(set(agents)) == len(agents))
-        roles = [p["initiator"], step["role"], p["chair"], team.approver]
+        if step.get("gate_version") == 2:
+            roles = [step["role"], p["chair"], p["recorder"], *p["members"]]
+            require(p["quorum"] == len(agents) and p["mode"] == "chair")
+            if p["approval_required"]:
+                require(
+                    p["decision_maker"] == team.approver
+                    and team.agent(org, team.approver) not in {team.agent(org, k) for k in roles}
+                )
+                roles.append(team.approver)
+        else:
+            roles = [p["initiator"], step["role"], p["chair"], team.approver]
         require(p["allow_combined"] or len({team.agent(org, k) for k in roles}) == len(roles))
-        roles += p["members"]
+        roles += [*p["members"], p["initiator"]]
     from .workflows import _deployment
 
     return {k: repr(_deployment(org, team, k)) for k in roles}
@@ -124,6 +134,17 @@ def enter(ctx, key, contract, text):
             "selections": {},
         },
     )
+
+
+async def standard_entry(ctx, task):
+    payload = json.loads(task)
+    contract = payload["contract"]
+    require(contract.get("gate_version") == 2)
+    enter(ctx, "standard", contract, payload["text"])
+    with connect(ctx.org) as db:
+        history = json.loads(cp.get(db, ctx.job)["history"])
+    require(len(history) == 1)
+    return json.dumps(next(iter(history.values()))["record"], ensure_ascii=False)
 
 
 def expired(event):
@@ -164,7 +185,11 @@ def current(db, job):
         config_version(org, group) == info["config"]
         and assignments(org, group, e["contract"]) == e["people"]
     )
-    if info["candidate"]:
+    if info.get("builtin"):
+        from pathlib import Path
+
+        require(sha256(Path(__file__).read_bytes()).hexdigest() == info["version"])
+    elif info["candidate"]:
         from .compiler import release, verified
 
         manifest = release(db, info["name"])
@@ -278,7 +303,9 @@ def interact(
             member = role in p["members"]
             chair = role == p["chair"]
             host = role == c["role"]
-            require(host or member or chair or role == p["initiator"])
+            strict = c.get("gate_version") == 2
+            recorder = strict and role == p["recorder"]
+            require(host or member or chair or recorder or role == p["initiator"])
             view.update(
                 topic=p["topic"],
                 materials=p["materials"],
@@ -300,7 +327,21 @@ def interact(
                 view.update(
                     actions=["proposals"], opinions=e["opinions"], options=p["routes"]["concluded"]
                 )
-            if phase == "minutes" and chair:
+            if strict and phase == "expired":
+                require(operation == "actions")
+                return dict(view, phase="attendance_pending")
+            if strict and phase == "chair_decision" and chair:
+                view.update(
+                    actions=["chair_decision"], opinions=e["opinions"], proposals=e["proposals"]
+                )
+            if strict and phase == "minutes" and recorder:
+                view.update(
+                    actions=["minutes"],
+                    opinions=e["opinions"],
+                    proposals=e["proposals"],
+                    judgment=e["judgment"],
+                )
+            if phase == "minutes" and chair and not strict:
                 view.update(
                     actions=["minutes"],
                     opinions=e["opinions"],
@@ -320,14 +361,30 @@ def interact(
             elif operation in ("opinions", "proposals"):
                 if operation == "proposals":
                     require(
-                        choice in view["options"]
+                        (choice in view["options"] if not strict else not choice)
                         and body.strip().lower()
                         not in {choice.lower(), "yes", "no", "賛成", "反対", "同意"}
                     )
-                    e["selections"][role] = choice
+                    if not strict:
+                        e["selections"][role] = choice
                 e[operation][role] = body
                 if set(e[operation]) == set(p["members"]):
-                    e["phase"] = "proposals" if operation == "opinions" else "minutes"
+                    e["phase"] = (
+                        "proposals"
+                        if operation == "opinions"
+                        else ("chair_decision" if strict else "minutes")
+                    )
+            elif operation == "chair_decision":
+                judgment = json.loads(body)
+                require(nonempty(judgment["conclusion"]) and nonempty(judgment["reason"]))
+                e.update(phase="minutes", judgment=judgment)
+            elif operation == "minutes" and strict:
+                e.update(
+                    phase="select",
+                    minutes=body,
+                    conclusion=e["judgment"]["conclusion"],
+                    outcome="concluded",
+                )
             elif operation == "minutes":
                 agreed = consensus(p["members"], e["selections"], p["quorum"])
                 if p["mode"] == "consensus":
@@ -344,7 +401,7 @@ def interact(
                 require(choice in view["options"])
                 if phase == "expired":
                     e["outcome"] = "expired"
-                if e["outcome"] == "concluded":
+                if e["outcome"] == "concluded" and not strict:
                     require(choice == e["conclusion"])
                 e.update(phase="done", choice=choice)
         e.setdefault("events", []).append(

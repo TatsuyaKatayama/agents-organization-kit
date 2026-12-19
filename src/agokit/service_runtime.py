@@ -57,12 +57,16 @@ CONTRACTS = {
 
 
 def inventory(org, name=None):
+    from .procedures import CUSTOM, category
+
     rows = []
     for key, (inputs, ops) in CONTRACTS.items():
         rows.append(
             {
                 "procedure": "standard/" + key,
                 "version": "1",
+                "category": category(key),
+                "request_bindings": sorted(CUSTOM.get(key, ())),
                 "inputs": inputs.split(),
                 "operations": ops.split(),
                 "requires_binding": sorted(set(ops.split()) - {"workflow", "consult", "status"}),
@@ -165,10 +169,26 @@ async def execute(org, row):
     path = org.root / "workflows" / "service_bindings.py"
     if path.is_file():
         options = runpy.run_path(str(path))["bindings"](org, project)
+    from .procedures import lookup, verify
+
+    with read_only(org) as db:
+        subject = lookup(db, key)
+        if key.startswith("req:"):
+            require(subject, "revoked")
+        group = verify(db, row, subject) if subject else None
+    actor_id = subject["actor"] if subject else org.secretary
+    initiator = subject["role"] if subject else "secretary"
     policy = options.get("authorize")
 
     def authorize(actor, op, scope):
         guard(org, row, spec)
+        if subject:
+            with read_only(org) as db:
+                verify(db, row, subject)
+            require(
+                not policy or policy(actor, op, {**scope, "subject": subject}) is True, "revoked"
+            )
+            return True
         if policy:
             return policy(actor, op, scope) is True
         return actor == org.secretary and op in (
@@ -193,6 +213,9 @@ async def execute(org, row):
                 check=options.get("check"),
                 artifacts=tuple(d.get("artifacts", ())),
             )
+        if subject:
+            args["role"] = initiator
+            args.update(route_args(initiator))
         return args
 
     if kind == "workflow":
@@ -237,9 +260,9 @@ async def execute(org, row):
             group = project_team(db, group, project)
         role = field(params, "role")
         require(
-            "secretary" in group.proposers and role in group.members, "相談先・起案権がありません"
+            initiator in group.proposers and role in group.members, "相談先・起案権がありません"
         )
-        coordination.allow(group, "consult", "secretary", role)
+        coordination.allow(group, "consult", initiator, role)
         try:
             reply = await dispatch.ask(
                 org, group.members[role], project, field(params, "question"), command_id=opid
@@ -268,9 +291,13 @@ async def execute(org, row):
         operations["status"] = file_operation(org, project, spec["monitor"], count)
     if policy:
         operations.update(options.get("operations", {}))
-    lib = WorkflowLibrary(
-        directory, actor=org.secretary, authorize=authorize, operations=operations
-    )
+    if subject:
+        from .procedure_operations import build
+
+        operations, route_args = build(
+            org, project, group, subject, name, data, options, authorize, workflow, workflow_status
+        )
+    lib = WorkflowLibrary(directory, actor=actor_id, authorize=authorize, operations=operations)
     if row["cancel"]:
         if name in ("wait", "external_job") and "stop" not in operations:
             raise OnHold("停止先未登録。外部処理を確認してください")

@@ -136,6 +136,8 @@ class RequestBridge:
                 "args": {},
             }
         }
+        if "request_procedure" in choices:
+            task += "\n標準手順は request_procedure の args.document に id、team、procedure、inputs を含むJSON文字列を指定。結果照会は request_result の args.run_id に受付IDを指定。"
         return (
             f"{task}\n管理要求を返す場合に限り、次の形式のJSONだけを返してください。"
             f"\n{json.dumps(example, ensure_ascii=False)}"

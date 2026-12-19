@@ -105,6 +105,7 @@ def parser():
     ask.add_argument("--project", required=True)
     ask.add_argument("--parent", type=int)
     ask.add_argument("--command-id")
+    ask.add_argument("--procedure-team", help="標準手順の依頼と結果照会を許可するチーム")
     ask.add_argument(
         "--timeout", type=int, default=DEFAULT_TIMEOUT, help="待ち時間の上限（秒、既定600）"
     )
@@ -363,9 +364,19 @@ def run(args):
             return decide(org, accepted=args.pop("choice") == "accept", **args)
         return asyncio.run(run_workflow(org, **args))
     if action == "ask":
+        from dataclasses import asdict
+
         from .dispatch import ask
 
-        return asyncio.run(ask(org, **args))
+        team = args.pop("procedure_team", None)
+        if team:
+            from .procedures import procedure_bridge
+
+            args["bridge"] = procedure_bridge(org, args["project"], team, args["deployment"])
+        result = asyncio.run(ask(org, **args))
+        if "management" in result:
+            result["management"] = asdict(result["management"])
+        return result
     with connect(org) as ledger:
         if action in ("open_session", "create_project", "attach"):
             from .intake import gate

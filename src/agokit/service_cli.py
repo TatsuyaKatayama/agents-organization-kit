@@ -154,12 +154,40 @@ def service_tools(org, version, authorize):
             check(alive(org) and status(q.db, gen)["state"] == "ready", "常駐プロセスが未起動です")
             return q.enqueue(spec)
 
+    async def request_procedure(ctx: ExecutionContext, document: str) -> dict:
+        from .procedures import submit
+
+        try:
+            scope(ctx, "request_procedure", json.loads(document))
+            with connect(org) as db:
+                return submit(db, ctx, document)
+        except (TypeError, ValueError, KeyError) as exc:
+            # The transaction has rolled back. A refused request is not an uncertain dispatch.
+            reason = str(exc)
+            if reason in ("unconnected", "clarification_required"):
+                return {"state": "held", "reason": reason}
+            return {
+                "state": "denied",
+                "reason": "unauthorized" if reason == "unauthorized" else "invalid_request",
+            }
+
+    async def request_result(ctx: ExecutionContext, run_id: str) -> dict:
+        from .procedures import result
+
+        scope(ctx, "request_result", {"id": run_id})
+        with connect(org) as db:
+            return result(db, ctx, run_id)
+
     bindings = {}
     definitions = []
-    for fn in (service_events, service_progress, service_submit):
+    for fn in (service_events, service_progress, service_submit, request_procedure, request_result):
         key = fn.__name__
         permission = "service.submit" if fn is service_submit else "service.read"
-        bindings[key] = Binding(fn, (permission,), readonly=fn is not service_submit)
+        if fn in (request_procedure, request_result):
+            permission = "service." + key
+        bindings[key] = Binding(
+            fn, (permission,), readonly=fn not in (service_submit, request_procedure)
+        )
         definitions.append(
             {"name": key, "type": "basic", "handler": key, "permissions": [permission]}
         )
