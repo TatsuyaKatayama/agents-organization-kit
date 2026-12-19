@@ -58,7 +58,18 @@ def observe(org, project, job, monitor, attempt):
     try:
         if host:
             profile = hosts.profile(org, host)
-            raw = remote(profile, project, "head", "-c", "65537", "--", path)
+            try:
+                raw = remote(profile, project, "head", "-c", "65537", "--", path)
+            except subprocess.CalledProcessError as exc:
+                if exc.returncode != 1:
+                    raise
+                # Distinguish a not-yet-created marker from an unreadable existing one.
+                remote(profile, project, "test", "!", "-e", path)
+                if "pid" in monitor:
+                    pid = monitor["pid"]
+                    require(type(pid) is int and 0 < pid < 2**31, "PIDが不正です")
+                    remote(profile, project, "kill", "-0", str(pid))
+                return base
         else:
             target = local_path(root, path)
             if not target.is_file():

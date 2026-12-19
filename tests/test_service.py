@@ -243,3 +243,104 @@ def bindings(org, project):
             else:
                 with self.assertRaises(ValueError):
                     asyncio.run(call(ctx))
+
+    def test_prepare_monitor(self):
+        import asyncio
+
+        from agokit.library import WorkflowLibrary
+
+        calls = []
+
+        async def adapter(params, key):
+            calls.append(params.get("case", "other"))
+            if "case" in params:
+                return {
+                    "revision": "v1",
+                    "passed": params["case"] != "invalid" or params["tool"] == "good",
+                }
+            return {"revision": "v1"}
+
+        lib = WorkflowLibrary(
+            self.dir,
+            actor="secretary",
+            authorize=lambda *_: True,
+            operations={
+                name: adapter
+                for name in ("inspect_monitor", "build_monitor", "test_monitor", "register_monitor")
+            },
+        )
+        for tool, state in [("bad", "held"), ("good", "completed")]:
+            calls.clear()
+            result = asyncio.run(
+                lib.run(
+                    tool,
+                    "prepare_monitor",
+                    {"role": "solver", "tool": tool, "requirements": "loss", "repair": True},
+                )
+            )
+            self.assertEqual(result["state"], state)
+            self.assertEqual(
+                calls,
+                ["other", "other", "normal", "missing", "invalid"]
+                + (["other"] if tool == "good" else []),
+            )
+
+    def test_nested(self):
+        import asyncio
+
+        from agokit.library import WorkflowLibrary
+
+        calls = []
+
+        async def workflow(params, key):
+            calls.append(key)
+            return {"state": "approval", "job": 7}
+
+        async def status(params, key):
+            return {"state": state, "job": 7}
+
+        lib = WorkflowLibrary(
+            self.dir,
+            actor="secretary",
+            authorize=lambda *_: True,
+            operations={"workflow": workflow, "workflow_status": status},
+        )
+        for state, expected in [("approval", "held"), ("completed", "completed")]:
+            result = asyncio.run(
+                lib.run(
+                    "parent",
+                    "sequence",
+                    {
+                        "steps": [
+                            {
+                                "name": "user_workflow",
+                                "version": "1",
+                                "inputs": {"name": "sample", "team": "A", "task": "check"},
+                            }
+                        ]
+                    },
+                )
+            )
+            self.assertEqual(result["state"], expected)
+        self.assertEqual(len(calls), 1)
+
+    def test_remote_marker(self):
+        from subprocess import CalledProcessError
+        from unittest.mock import patch
+
+        from agokit.monitor import observe
+
+        args = {"host": "node", "file": "state", "pid": 7}
+        org = Organization.load(self.root)
+        missing = CalledProcessError(1, "head")
+        with (
+            patch("agokit.monitor.hosts.profile", return_value={}),
+            patch("agokit.monitor.remote") as remote,
+        ):
+            remote.side_effect = [missing, b"", b""]
+            self.assertEqual(observe(org, "demo", "42", args, 0)["status"], "running")
+            self.assertEqual(remote.call_args.args[2:], ("kill", "-0", "7"))
+            remote.side_effect = [missing, b"", CalledProcessError(1, "kill")]
+            self.assertEqual(observe(org, "demo", "42", args, 1)["status"], "unknown")
+            remote.side_effect = [CalledProcessError(255, "ssh")]
+            self.assertIn("issue", observe(org, "demo", "42", args, 2))
