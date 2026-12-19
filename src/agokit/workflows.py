@@ -26,11 +26,12 @@ class Team:
     proposers: list[str]
     approver: str
     coordination: dict = field(default_factory=dict)
+    requests: dict = field(default_factory=dict)
 
     @classmethod
     def load(cls, org, name):
         data = definition(
-            org, "teams", name, {"members", "proposers", "approver"}, {"coordination"}
+            org, "teams", name, {"members", "proposers", "approver"}, {"coordination", "requests"}
         )
         members = data["members"]
         if not isinstance(members, dict) or not members or "secretary" in members:
@@ -114,7 +115,10 @@ def _current_team(org, execution):
 
 
 def config_version(org, team):
-    config = json.dumps([org.name, org.secretary, vars(team)], sort_keys=True)
+    fields = vars(team).copy()
+    if not team.requests:
+        fields.pop("requests")
+    config = json.dumps([org.name, org.secretary, fields], sort_keys=True)
     return hashlib.sha256(config.encode()).hexdigest()
 
 
@@ -301,22 +305,28 @@ class Context:
 decide = coordination.vote
 
 
-async def _execute(ctx, name, task, subtask=None, resume=None, release=""):
+async def _execute(ctx, name, task, subtask=None, resume=None, release="", *, builtin=False):
     from .intake import activity
 
     with activity(
         ctx.org, "workflow", [ctx.project, ctx.role, ctx.team.name, ctx.job, name, task, subtask]
     ):
-        return await _run_step(ctx, name, task, subtask, resume, release)
+        return await _run_step(ctx, name, task, subtask, resume, release, builtin)
 
 
-async def _run_step(ctx, name, task, subtask, resume=None, release=""):
+async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=False):
     from .compiler import load_entry
     from .generated import GeneratedContext
 
     validate_id(name)
     with connect(ctx.org) as db:
-        manifest, entry, path, content = load_entry(db, ctx, name)
+        if builtin:
+            from . import workflow_gate
+
+            path = Path(workflow_gate.__file__)
+            manifest, entry, content = None, workflow_gate.standard_entry, path.read_bytes()
+        else:
+            manifest, entry, path, content = load_entry(db, ctx, name)
         agent = db._active(ctx.session)["agent"]
         scope = WorkflowManager(db).check_path(
             ctx.project,
@@ -367,6 +377,8 @@ async def _run_step(ctx, name, task, subtask, resume=None, release=""):
             "refs": repr(pinned),
             "deployment": repr(_deployment(ctx.org, ctx.team, ctx.role)),
         }
+        if builtin:
+            identity["builtin"] = True
         if resume is not None:
             checkpoints.restore(db, job, identity, release)
             db.attach(job, ctx.session)
@@ -413,7 +425,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release=""):
                 coordination.snapshot(db, ctx.team, job)
         db.update_job(job, ctx.session, "running")
     try:
-        if manifest is None:
+        if manifest is None and not builtin:
             entry = runpy.run_path(str(path)).get("run")
         if not callable(entry):
             raise TypeError("async def run(ctx, task) を定義してください。")
@@ -437,7 +449,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release=""):
             require_route(db, ctx.project, ctx.route)
             if ctx.route:
                 ctx.route.verify_approver(db, ctx.team)
-            db.update_job(job, ctx.session, "approval")
+            db.update_job(job, ctx.session, "completed" if builtin else "approval")
     except checkpoints.Parked:
         with connect(ctx.org) as db:
             event = json.loads(checkpoints.get(db, job)["pending"])
@@ -454,7 +466,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release=""):
         if not isinstance(exc, Exception):
             raise
         raise ValueError(f"ジョブ {job} ({name}) の実行エラー: {exc}") from exc
-    return {"job": job, "state": "approval", "response": result}
+    return {"job": job, "state": "completed" if builtin else "approval", "response": result}
 
 
 async def run_workflow(
@@ -471,6 +483,7 @@ async def run_workflow(
     purpose="execute",
     resume=None,
     release="",
+    _builtin=False,
 ):
     group = Team.load(org, team)
     if role not in group.proposers:
@@ -491,6 +504,7 @@ async def run_workflow(
             task,
             resume=resume,
             release=release,
+            builtin=_builtin,
         )
     finally:
         with connect(org) as db:

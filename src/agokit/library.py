@@ -352,7 +352,11 @@ async def approval(ctx):
     purpose = d.get("purpose", "approval")
     require(len(sha) == 64 and all(c in "0123456789abcdef" for c in sha), "sha256 が不正です")
     ctx.check("request_decision", d)
-    reply = await ctx.read("decision", target=target, sha256=sha, approver=role, purpose=purpose)
+    params = {"target": target, "sha256": sha, "approver": role, "purpose": purpose}
+    if "formal_decision" in ctx.library.operations:
+        reply = await ctx.effect("decision", "formal_decision", **params)
+    else:
+        reply = await ctx.read("decision", **params)
     for k, v in {"target": target, "sha256": sha, "actor": role, "purpose": purpose}.items():
         require(reply.get(k) == v, f"判断記録の {k} が不一致")
     field(reply, "evidence")
@@ -426,6 +430,10 @@ async def consult(ctx):
 
 async def meeting(ctx):
     d = ctx.data
+    if "meeting_gate" in ctx.library.operations:
+        from .procedure_operations import gated_meeting
+
+        return await gated_meeting(ctx)
     people = members(d, "members")
     chair = field(d, "chair")
     topic = field(d, "topic")
@@ -468,7 +476,9 @@ async def instruction(ctx):
     recipient = field(d, "recipient")
     issued = await ctx.effect("issue", "issue", recipient=recipient, instruction=d["instruction"])
     ref = field(issued, "ref")
-    report = await ctx.read("report_status", recipient=recipient, instruction=ref)
+    report = issued.get("report") or await ctx.read(
+        "report_status", recipient=recipient, instruction=ref
+    )
     require(report.get("instruction") == ref and report.get("actor") == recipient, "報告未着")
     ctx.check("report", report, recipient)
     field(report, "ref")
@@ -704,7 +714,11 @@ async def retrospective(ctx):
     actuals = await ctx.read("actuals", period=field(d, "period"))
     ref = field(actuals, "ref")
     discussion = await ctx.child("discuss", "meeting", dict(d["meeting"], actuals=ref))
-    if discussion["state"] != "completed":
+    if discussion["state"] != "completed" or discussion.get("branch") in (
+        "reject",
+        "revise",
+        "escalate",
+    ):
         return discussion
     proposal = await ctx.effect("proposal", "draft", actuals=ref, minutes=discussion["minutes"])
     field(proposal, "target")
@@ -737,7 +751,7 @@ async def change(ctx):
 async def improve(ctx):
     d = ctx.data
     draft = await ctx.child("collect", "retrospective", d["retrospective"])
-    if draft["state"] != "completed":
+    if draft["state"] != "completed" or draft.get("branch") in ("reject", "revise", "escalate"):
         return draft
     decision = await ctx.child(
         "apply", "change", {"proposal": draft["proposal"], "approver": d["approver"]}

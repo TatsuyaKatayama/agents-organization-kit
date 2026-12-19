@@ -25,6 +25,12 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 - `service show 実行ID` で再開予定を、`service events 案件 --after 連番 --notifications` で通知を確認する。次の after を記録する。送信先を増やす前に閲覧権限と要約の必要性を検討する。
 - pause は中断点で保留。cancel 後は外部の停止と精算を確認する。停止確認は stopped、未実施の裏付けがある場合のみ absent、実施済みは confirmed を使い、管理者が service reconcile に証跡を指定する。未照合の間は別IDでも再投入しない。stop 後は handoff と未確定の予約を確認する。
 
+### エージェントからの標準手順依頼
+
+- `service library` の category が entry のものだけを候補とする。request_inputs と request_bindings、チームの requests、起案権、配置、消費予算を照合する。依頼者の代わりに秘書の権限で再実行しない。
+- 公開を許可した案件で `agokit --json ask 配置ID 依頼文 --project 案件 --procedure-team チーム` を使う。採用済み案件では ProjectRoute と procedure_bridge を併用する。担当が request_procedure を返したら management.value.id で受領を確認し、必要なときだけ request_result または管理者の service show で照会する。
+- 会議では主催、議長、審議者、議事担当、決裁者を確認する。全員二巡の途中で欠席が出たら保留する。議長判断を正式決裁として扱わない。変更前には対象版の承認証跡を確認する。
+
 ## 担当者の追加と Python 手順の作成
 
 ユーザーがチーム作成を依頼したら目的、成果物、起案者、決裁者を整理する。

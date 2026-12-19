@@ -12,6 +12,7 @@ from .scheduler import check, first, instant, occurrences
 
 FINAL = ("completed", "failed", "cancelled")
 DDL = (
+    """CREATE TABLE IF NOT EXISTS procedure_subjects(run TEXT PRIMARY KEY REFERENCES service_runs(id),body TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS service_worker(singleton INTEGER PRIMARY KEY, generation INTEGER,pid INTEGER,beat REAL, token TEXT)""",
     """CREATE TABLE IF NOT EXISTS service_runs(id TEXT PRIMARY KEY,project TEXT,request TEXT,pin TEXT,config TEXT,generation INTEGER,state TEXT,due REAL,result TEXT,schedule TEXT,origin TEXT,updated REAL,cancel INTEGER DEFAULT 0,resume INTEGER,UNIQUE(schedule,id))""",
     """CREATE INDEX IF NOT EXISTS service_due ON service_runs(state,due)""",
