@@ -66,7 +66,17 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
     def check(op, params):
         require(authorize(actor, op, params), "revoked")
 
+    with read_only(org) as db:
+        for who in subject["targets"]:
+            task = route_args(who).get("task_id")
+            selected = ProjectRoute.current(db, project, task, options.get("check"))
+            if selected:
+                selected.resolve(db, who, team.members[who])
+
     async def request(who, operation, params, key, format_hint="回答本文のみ"):
+        require(
+            who in subject["targets"] and who in subject["routes"].get(operation, ()), "revoked"
+        )
         check(operation, {"recipient": who, "params": params})
         with read_only(org) as db:
             args = route_args(who)

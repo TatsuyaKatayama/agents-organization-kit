@@ -352,3 +352,27 @@ def bindings(org, project):
             job, state = db.db.execute("SELECT job,state FROM approvals").fetchone()
             self.assertEqual(state, "pending")
             self.assertEqual(db._job(job)["state"], "approval")
+
+    def test_recipient_and_delegation(self):
+        from dataclasses import replace
+
+        from agokit.deployment import Deployment
+
+        original = Deployment.summary
+        key = self.submit("meeting", {"topic": "test"})
+
+        def revision(dep):
+            value = original(dep)
+            if dep.name == "recorder":
+                value["revision"] = "changed"
+            return value
+
+        with (
+            patch.object(Deployment, "summary", revision),
+            self.assertRaisesRegex(ValueError, "revoked"),
+        ):
+            self.execute(key)
+        self.ctx = replace(self.ctx, delegation_refs=("approval-only",))
+        with self.assertRaises(ValueError):
+            self.submit("consult", {"role": "alpha", "question": "x"}, "other")
+        self.assertFalse(self.calls)

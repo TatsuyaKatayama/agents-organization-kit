@@ -55,7 +55,9 @@ def team_for(db, team, project):
 
 def identity(db, ctx, team):
     require(
-        ctx.project_id
+        not ctx.delegation_refs
+        and ctx.requester_id == ctx.executor_id
+        and ctx.project_id
         and ctx.organization_id == db.org.name
         and ctx.config_version == db.org.root.name
         and ctx.deadline > datetime.now(UTC),
@@ -176,6 +178,38 @@ def resolve(org, team, name, role, inputs):
     return d
 
 
+def routes(name, data):
+    """Allowed ACP recipients per operation, derived from validated inputs."""
+    if name == "funded":
+        work = data["work"]
+        return routes(work["name"], work["inputs"])
+    if name == "improve":
+        return {**routes("retrospective", data["retrospective"]), "decision": [data["approver"]]}
+    if name == "retrospective":
+        return routes("meeting", data["meeting"])
+    if name == "meeting":
+        result = {
+            "opinions": data["members"],
+            "proposals": data["members"],
+            "chair_decision": [data["chair"]],
+            "minutes": [data["recorder"]],
+            "select": [data["organizer"]],
+        }
+        if "decision_maker" in data:
+            result["decision"] = [data["decision_maker"]]
+        return result
+    keys = {
+        "consult": {"consult": "role"},
+        "instruction": {"issue": "recipient"},
+        "report": {"report": "recipient"},
+        "review": {"review": "reviewer"},
+        "quality": {"review": "reviewer", "decision": "inspector"},
+        "approval": {"decision": "approver"},
+        "acceptance": {"decision": "approver"},
+    }
+    return {op: [data[k]] for op, k in keys.get(name, {}).items()}
+
+
 def submit(db, ctx, document):
     raw = json.loads(document, object_pairs_hook=unique)
     require(
@@ -186,7 +220,16 @@ def submit(db, ctx, document):
     role = identity(db, ctx, team)
     data = resolve(db.org, team, name, role, raw["inputs"])
     key = "req:" + digest([db.org.name, ctx.project_id, ctx.executor_id, validate_id(raw["id"])])
+    from .deployment import Deployment
+
+    allowed = routes(name, data)
+    targets = {
+        r: Deployment.load(db.org, team.members[r]).summary()["revision"]
+        for r in sorted({r for group in allowed.values() for r in group})
+    }
     subject = {
+        "routes": allowed,
+        "targets": targets,
         "actor": ctx.executor_id,
         "deployment": ctx.deployment_ref.version,
         "role": role,
@@ -228,6 +271,11 @@ def lookup(db, key):
 
 def verify(db, row, subject):
     team = team_for(db, subject["team"], row["project"])
+    require(not subject["delegation"] and subject["actor"] == subject["requester"], "revoked")
+    spec = json.loads(row["request"])
+    require(
+        subject.get("routes") == routes(spec["procedure"].split("/")[1], spec["inputs"]), "revoked"
+    )
     role = subject["role"]
     require(
         config_version(db.org, team) == subject["config"]
@@ -241,6 +289,10 @@ def verify(db, row, subject):
     target = Deployment.load(db.org, team.members[role])
     require(target.summary()["revision"] == subject["deployment"], "revoked")
     DeploymentManager(db).current(target)
+    for name, revision in subject["targets"].items():
+        recipient = Deployment.load(db.org, team.members[name])
+        require(recipient.summary()["revision"] == revision, "revoked")
+        DeploymentManager(db).current(recipient)
     if subject["parent"]:
         parent = db._job(subject["parent"])
         require(

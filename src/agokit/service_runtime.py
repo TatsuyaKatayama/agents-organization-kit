@@ -67,6 +67,13 @@ def inventory(org, name=None):
                 "version": "1",
                 "category": category(key),
                 "request_bindings": sorted(CUSTOM.get(key, ())),
+                "request_inputs": {
+                    "meeting": "topic organizer chair members recorder [decision_maker] [materials]",
+                    "funded": "needs operation",
+                    "user_workflow": "name task",
+                }.get(key, inputs).split()
+                if category(key) == "entry"
+                else [],
                 "inputs": inputs.split(),
                 "operations": ops.split(),
                 "requires_binding": sorted(set(ops.split()) - {"workflow", "consult", "status"}),
