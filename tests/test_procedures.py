@@ -280,6 +280,15 @@ def bindings(org, project):
         ):
             self.execute(key)
         self.assertFalse(self.calls)
+        denied = self.submit("consult", {"role": "alpha", "question": "why"}, "denied")
+        with patch(
+            "agokit.service_runtime.runpy.run_path",
+            return_value={"bindings": lambda *_: {"authorize": lambda *_: False}},
+        ):
+            result = self.execute(denied)
+        self.assertEqual(result["state"], "held")
+        self.assertEqual(result["reason"], "revoked")
+        self.assertFalse(self.calls)
 
     def test_no_change(self):
         from unittest.mock import AsyncMock
@@ -326,3 +335,20 @@ def bindings(org, project):
         with connect(self.org) as db:
             self.assertEqual(db._job(result["answer"]["job"])["state"], "completed")
             self.assertEqual(db.db.execute("SELECT count(*) FROM approvals").fetchone()[0], 0)
+
+        async def pending(*args, **kwargs):
+            response = await ask(*args, **kwargs)
+            with connect(self.org) as db:
+                db.db.execute(
+                    "INSERT INTO approvals(job,operation,target,state,requested_at,attempt) VALUES(?,'test','v1','pending','now',1)",
+                    (response["job"],),
+                )
+            return response
+
+        key = self.submit("consult", {"role": "beta", "question": "pending"}, "pending")
+        with patch("agokit.dispatch.ask", pending), patch("agokit.dispatch.turn", turn):
+            self.assertEqual(self.execute(key)["state"], "unknown")
+        with connect(self.org) as db:
+            job, state = db.db.execute("SELECT job,state FROM approvals").fetchone()
+            self.assertEqual(state, "pending")
+            self.assertEqual(db._job(job)["state"], "approval")

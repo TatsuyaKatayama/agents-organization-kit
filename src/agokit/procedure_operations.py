@@ -96,6 +96,10 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
                     ).fetchone()
                     if (
                         not receipt
+                        or db.db.execute(
+                            "SELECT 1 FROM approvals WHERE job=? AND state IN ('pending','approved')",
+                            (reply["job"],),
+                        ).fetchone()
                         or db.workflow_owner(reply["job"])
                         or db._job(reply["job"])["state"] != "approval"
                     ):
