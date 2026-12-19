@@ -44,7 +44,10 @@ class CliTest(OrganizationCase):
         self.assertTrue(Path("skills/agokit-management/SKILL.md").is_file())
         status = self.run_cli("status")
         self.assertEqual(status["organization"], "解析組織")
-        self.assertEqual(status["agents"], {"secretary": ["agokit-management"]})
+        self.assertEqual(
+            status["agents"],
+            {"secretary": ["agokit-management"], "organization-reviewer": ["star-model-review"]},
+        )
         self.assertEqual(status["jobs"], {})
         self.assertEqual(status["open_sessions"], 0)
 
