@@ -74,6 +74,10 @@ def candidate(org, name, source, team):
             for k, v in spec["steps"].items()
         },
     }
+    from .dependencies import inspect_plan
+
+    plan = inspect_plan(org, name, group, manifest)
+    manifest["dependency_files"] = {k: v for k, v in plan.signatures.items() if k != name}
     manifest["candidate"] = digest(json.dumps(manifest, sort_keys=True).encode())
     return manifest, raw, output
 
@@ -105,6 +109,11 @@ def publish(org, name, source, team, by, tested, approval, tests):
         raise ValueError("試験対象・試験結果・承認根拠が必要です")
     with connect(org) as ledger:
         group = authorize(org, team, by)
+        from .dependencies import build
+
+        plan = build(ledger, org, name, group, candidate=manifest)
+        if {k: v for k, v in plan.signatures.items() if k != name} != manifest["dependency_files"]:
+            raise ValueError("承認時に依存先が変更されています")
         if (
             config_version(org, group) != manifest["config"]
             or artifact(org, tested).read_bytes() != output

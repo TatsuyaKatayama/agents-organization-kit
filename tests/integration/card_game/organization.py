@@ -55,6 +55,16 @@ def setup(root: Path):
     config("environments/sorting.yaml", {"tools": ["sort-two"]})
     for script in ("select.py", "unit.py"):
         shutil.copyfile(HERE / "workflows" / script, root / "workflows" / script)
+    config(
+        "workflows/select.dependencies.yaml",
+        {
+            "children": [
+                {"name": "unit", "role": p, "teams": ["peer", "bottomup", "hierarchy"]}
+                for p in PLAYERS
+            ]
+            + [{"name": "unit", "role": "clerk", "teams": ["procedure"]}]
+        },
+    )
     for name, policy in POLICIES.items():
         rules = {"delegate": {}, **policy}
         roles = list(PLAYERS)
@@ -71,7 +81,16 @@ def setup(root: Path):
                 "coordination": rules,
             },
         )
-        config(f"packages/{name}.yaml", {"include": ["workflows/select.py", "workflows/unit.py"]})
+        config(
+            f"packages/{name}.yaml",
+            {
+                "include": [
+                    "workflows/select.dependencies.yaml",
+                    "workflows/select.py",
+                    "workflows/unit.py",
+                ]
+            },
+        )
     org = Organization.load(root)
     with connect(org):
         return org

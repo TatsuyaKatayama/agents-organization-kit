@@ -373,14 +373,17 @@ def bindings(org, project):
             self.assertEqual(q.schedules()["items"][0]["state"], "paused")
 
     def test_cancel_before_dispatch_and_after_change(self):
-        (self.root / "workflows/example.py").write_text("# never dispatched")
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        (self.root / "workflows/example.py").write_text("async def run(ctx,task):return task")
         self.enable()
         with connect(self.org) as db:
             OperationService(db).start()
             q = Queue(db)
             q.enqueue(
                 dict(
-                    self.spec, procedure="workflow/example", inputs={"team": "dev", "task": "test"}
+                    self.spec, procedure="workflow/example", inputs={"team": "demo", "task": "test"}
                 )
             )
             q.control("calc", "pause")

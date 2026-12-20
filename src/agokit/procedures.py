@@ -256,6 +256,7 @@ def submit(db, ctx, document):
             "id": raw["id"],
             "project": ctx.project_id,
             "procedure": "standard/" + name,
+            "initiator": subject["role"],
             "inputs": data,
             "team": team.name,
         }

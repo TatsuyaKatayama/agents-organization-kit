@@ -63,9 +63,10 @@ class WorkflowTest(OrganizationCase):
     def test_denied_and_cycles(self):
         self.execute(role="unlisted", error=True)
         self.assertEqual(self.run_cli("job", "list"), [])
+        Path("workflows/loop.dependencies.yaml").write_text("children: [{name: loop}]")
         Path("workflows/loop.py").write_text(
             'async def run(ctx, task): return await ctx.run("loop", task)', encoding="utf-8"
         )
         self.assertIn("循環", self.execute("loop", error=True))
-        self.assertEqual(self.run_cli("status")["jobs"], {"failed": 1})
+        self.assertEqual(self.run_cli("status")["jobs"], {})
         self.assertEqual(self.run_cli("status")["open_sessions"], 0)

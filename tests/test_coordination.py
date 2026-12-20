@@ -17,6 +17,9 @@ class CoordinationTest(OrganizationCase):
         self.team = yaml.safe_load(self.path.read_text(encoding="utf-8"))
         self.team["members"]["planner"] = "planning"
         Path("workflows/simple.py").write_text("async def run(ctx, task): return task")
+        Path("workflows/assign.dependencies.yaml").write_text(
+            "children: [{name: simple, role: planner}]"
+        )
         Path("workflows/assign.py").write_text(
             "async def run(ctx, task):\n"
             "    child=await ctx.run('simple',task,role='planner')\n"

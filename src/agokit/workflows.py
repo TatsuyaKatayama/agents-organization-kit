@@ -2,11 +2,12 @@
 
 import hashlib
 import json
-import runpy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import checkpoints, coordination
+from .dependencies import DependencyHold, build, sha
+from .dependencies import check as dependency_check
 from .deployment import Deployment, definition
 from .designs import ProjectRoute, require_route
 from .dispatch import ask
@@ -173,8 +174,18 @@ class Context:
     release: str = ""
     cursor: dict = field(default_factory=dict, compare=False)
 
+    plan: object = None
+    node: tuple = ()
+    verify_pin: object = None
+
     def _current(self):
-        return _current_team(self.org, self.execution) if self.execution else self.team
+        current = _current_team(self.org, self.execution) if self.execution else self.team
+        if self.plan:
+            from .ledger import read_only
+
+            with read_only(self.org) as db:
+                self.plan.refresh(db)
+        return current
 
     @property
     def workspace(self):
@@ -243,6 +254,7 @@ class Context:
     def gate(self, key, contract, text):
         from .workflow_gate import enter
 
+        self._current()
         return enter(self, key, contract, text)
 
     async def run(self, name, task, *, role=None, subtask=None, resume=None):
@@ -266,9 +278,18 @@ class Context:
         from .service_runtime import context_policy
 
         self._current()
+        if self.plan:
+            self.plan.allow(self.node, "standard", name, self.role, self.node[2], inputs)
+        policy = authorize or context_policy(self)
+
+        def guarded(actor, op, data):
+            if authorize:
+                self._current()
+            return policy(actor, op, data)
+
         lib = for_context(
             self,
-            authorize=authorize or context_policy(self),
+            authorize=guarded,
             operations=operations or {},
             check=check,
         )
@@ -325,8 +346,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
 
             path = Path(workflow_gate.__file__)
             manifest, entry, content = None, workflow_gate.standard_entry, path.read_bytes()
-        else:
-            manifest, entry, path, content = load_entry(db, ctx, name)
+
         agent = db._active(ctx.session)["agent"]
         scope = WorkflowManager(db).check_path(
             ctx.project,
@@ -336,6 +356,23 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             name,
             subtask,
         )
+        plan = ctx.plan
+        if not builtin:
+            if plan:
+                plan.allow(ctx.node, "workflow", name, ctx.role, scope)
+                plan.refresh(db)
+            else:
+                plan = build(db, ctx.org, name, ctx.team, ctx.project, ctx.role)
+            manifest, entry, path, content = load_entry(db, ctx, name)
+            if manifest:
+                from .run_store import digest
+
+                dependency_check(
+                    plan.signatures[name][1] == digest(manifest), "公開版の変更 " + name
+                )
+            dependency_check(plan.files.get(name) == sha(content), "DEPENDENCY_CHANGED " + name)
+        if ctx.verify_pin:
+            ctx.verify_pin(db)
         from .intake import bind
 
         if ctx.org.home and ctx.role != "secretary":
@@ -363,6 +400,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         bind(db, job)
         checkpoints.schema(db.db)
         identity = {
+            **({"dependencies": plan.pin, "graph": plan.records} if plan else {}),
             "name": name,
             "team": ctx.team.name,
             "project": ctx.project,
@@ -426,7 +464,9 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         db.update_job(job, ctx.session, "running")
     try:
         if manifest is None and not builtin:
-            entry = runpy.run_path(str(path)).get("run")
+            namespace = {"__file__": str(path), "__name__": "<run_path>", "__package__": ""}
+            exec(compile(content, str(path), "exec"), namespace)  # noqa: S102
+            entry = namespace.get("run")
         if not callable(entry):
             raise TypeError("async def run(ctx, task) を定義してください。")
 
@@ -438,6 +478,8 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                 execution=metadata,
                 release=release,
                 cursor={},
+                plan=plan,
+                node=(name, ctx.role, scope),
             )
             return entry(GeneratedContext(inner, manifest) if manifest else inner, task)
 
@@ -463,7 +505,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         with connect(ctx.org) as db:
             state = "unknown" if db.has_open_children(job) else "failed"
             db.update_job(job, ctx.session, state, note=type(exc).__name__)
-        if not isinstance(exc, Exception):
+        if isinstance(exc, DependencyHold) or not isinstance(exc, Exception):
             raise
         raise ValueError(f"ジョブ {job} ({name}) の実行エラー: {exc}") from exc
     return {"job": job, "state": "completed" if builtin else "approval", "response": result}
@@ -484,6 +526,7 @@ async def run_workflow(
     resume=None,
     release="",
     _builtin=False,
+    _verify_pin=None,
 ):
     group = Team.load(org, team)
     if role not in group.proposers:
@@ -499,7 +542,7 @@ async def run_workflow(
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
         return await _execute(
-            Context(org, group, project, role, sid, None, (), route=route),
+            Context(org, group, project, role, sid, None, (), route=route, verify_pin=_verify_pin),
             name,
             task,
             resume=resume,
