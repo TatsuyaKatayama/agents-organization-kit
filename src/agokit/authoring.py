@@ -146,7 +146,16 @@ def workflow_check(org, name):
     ]
     if len(functions) != 1 or len(functions[0].args.args) != 2:
         raise ValueError("async def run(ctx, task) が必要です。")
-    return {"name": name, "ok": True, "file": str(path)}
+    from .dependencies import inspect_plan
+
+    plan = inspect_plan(org, name)
+    return {
+        "name": name,
+        "ok": True,
+        "file": str(path),
+        "warnings": plan.warnings,
+        "dependencies": sorted(set(plan.files) - {name}),
+    }
 
 
 def workflow_create(org, name, team, steps):
@@ -176,7 +185,13 @@ def workflow_create(org, name, team, steps):
     lines.append("    return text")
     source = "\n".join(lines) + "\n"
     compile(source, name, "exec")
-    return create(org, "workflows", name, source, "py")
+    children = [{"name": s[1:]} for s in steps if s.startswith("@")]
+    if (org.root / "workflows" / f"{name}.dependencies.yaml").exists():
+        raise ValueError("依存定義が既に存在します")
+    result = create(org, "workflows", name, source, "py")
+    if children:
+        create(org, "workflows", name, yaml.safe_dump({"children": children}), "dependencies.yaml")
+    return result
 
 
 def guide(org):

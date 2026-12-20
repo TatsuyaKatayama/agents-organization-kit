@@ -86,6 +86,23 @@ class CompilerTest(OrganizationCase):
             call()
         self.assertEqual(ctx.consult.await_count, 2)
 
+    def test_order_pins_descendant(self):
+        self.path.write_text(self.source.replace("kind: work", "kind: order"))
+        for name in ("build", "leaf"):
+            Path(f"workflows/{name}.py").write_text("async def run(ctx,task): return task")
+        Path("workflows/build.dependencies.yaml").write_text("children: [{name: leaf}]")
+        first = self.build()
+        side = Path("workflows/leaf.dependencies.yaml")
+        side.write_text("children: []")
+        with self.assertRaises(ValueError):
+            self.release(first)
+        self.release(self.build())
+        side.write_text("{}")
+        from agokit.dependencies import inspect_plan
+
+        with self.assertRaisesRegex(ValueError, "承認後"):
+            inspect_plan(self.org, "verify")
+
     def test_order_pins_child(self):
         self.path.write_text(self.source.replace("kind: work", "kind: order"), encoding="utf8")
         with self.assertRaises(ValueError):

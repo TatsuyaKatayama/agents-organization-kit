@@ -118,6 +118,16 @@ def convert(source: Path, root: Path):
     )
     extra.append("licenses/openfoam/SOURCE.md")
     fixtures = Path(__file__).resolve().with_name("workshop")
+    config(
+        "workflows/handoff.dependencies.yaml",
+        {
+            "children": [
+                {"name": "prepare_case", "role": "calculation"},
+                {"name": "verify_case", "role": "verification"},
+            ]
+        },
+    )
+    extra.append("workflows/handoff.dependencies.yaml")
     for path in sorted(fixtures.glob("*.py")):
         target = f"workflows/{path.name}"
         write(target, path.read_text(encoding="utf-8"))

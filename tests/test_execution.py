@@ -190,6 +190,9 @@ class WorkflowContextTest(OrganizationCase):
         )
 
     def test_workflow_adapter(self):
+        Path("workflows/inspect_ctx.dependencies.yaml").write_text(
+            "children: [{name: child, role: reviewer}]"
+        )
         Path("workflows/child.py").write_text(
             "import json\nasync def run(ctx, task): return json.dumps(ctx.execution.history())"
         )
@@ -207,6 +210,9 @@ class WorkflowContextTest(OrganizationCase):
         self.assertNotIn("private input", json.dumps(self.run_cli("job", "list")))
 
     def test_old_role_cannot_write_after_transfer(self):
+        Path("workflows/inspect_ctx.dependencies.yaml").write_text(
+            "children: [{name: stale, role: reviewer}]"
+        )
         Path("workflows/stale.py").write_text(
             "import yaml\nfrom pathlib import Path\nasync def run(ctx, task):\n"
             "    p = Path('teams/demo.yaml')\n"

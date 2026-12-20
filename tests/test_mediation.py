@@ -111,6 +111,9 @@ class MediationTest(OrganizationCase):
             w.register_subtask("test", "root", "leaf")
             with self.assertRaises(ValueError):
                 w.register_subtask("test", "leaf", "root")
+        (self.root / "workflows/recur.dependencies.yaml").write_text(
+            "children: [{name: recur, from_scope: root, subtask: leaf}]"
+        )
         (self.root / "workflows/recur.py").write_text(
             """async def run(ctx,task):
     if task=="leaf": return "yes"

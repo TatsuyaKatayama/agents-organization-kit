@@ -124,7 +124,11 @@ class Step:
         return results
 
 
-def dependencies(name, data, version):
+def dependencies(name, data, version, _budget=None, _depth=0):
+    if _budget is None:
+        _budget = [256]
+    _budget[0] -= 1
+    require(_budget[0] >= 0 and _depth < 32, "依存検査上限")
     require(
         version == VERSION and name in DEFINITIONS and isinstance(data, dict),
         "手順または版が未対応です",
@@ -142,7 +146,7 @@ def dependencies(name, data, version):
     require(isinstance(specs, list) and specs, "工程がありません")
     for item in specs:
         require(isinstance(item, dict), "工程が不正です")
-        dependencies(item.get("name"), item.get("inputs"), item.get("version"))
+        dependencies(item.get("name"), item.get("inputs"), item.get("version"), _budget, _depth + 1)
 
 
 def combine(results):

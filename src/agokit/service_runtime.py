@@ -13,11 +13,10 @@ from .ledger import read_only
 from .library import RELEASE, WorkflowLibrary, dependencies, field, require
 from .monitor import file_operation
 from .operations import OperationService
-from .organization import validate_id
 from .organization_review import review_organization
 from .run_store import digest, encode
 from .scheduler import instant
-from .workflows import Team, project_team, run_workflow, workflow_path
+from .workflows import Team, project_team, run_workflow
 
 # Inputs and external operations (child requirements are resolved independently).
 CONTRACTS = {
@@ -115,49 +114,50 @@ def context_policy(ctx):
 
 
 def pinned(db, spec):
-    from .compiler import verified
+    from .dependencies import build
     from .library import VERSION
 
     versions = {"library": RELEASE, "config": db.org.root.name}
-
-    def user(name):
-        validate_id(name)
-        require(name != "service_bindings", "内部登録専用です")
-        item = release(db, name)
-        if item:
-            _, content = verified(db.org, item)
-            versions["release:" + name] = digest(item)
-        else:
-            content = workflow_path(db.org, name).read_bytes()
-        versions["workflow:" + name] = hashlib.sha256(content).hexdigest()
-
-    def visit(n, d):
-        if n == "user_workflow":
-            user(d["name"])
-        if n == "sequence":
-            for c in d["steps"]:
-                visit(c["name"], c["inputs"])
-        if n == "distribute":
-            for c in d["assignments"].values():
-                visit(c["name"], c["inputs"])
-        if n == "funded":
-            visit(d["work"]["name"], d["work"]["inputs"])
-
     kind, name = spec["procedure"].split("/")
+    data = spec["inputs"]
+    project = spec["project"]
     if kind == "workflow":
-        user(name)
+        team = project_team(db, Team.load(db.org, data["team"]), project)
+        versions["graph"] = build(db, db.org, name, team, project).records
     elif kind == "agent":
         versions["agent"] = Deployment.load(db.org, name, resolve=False).summary()["revision"]
     elif name != "review-organization":
         dependencies(name, spec["inputs"], spec.get("version", VERSION))
-        visit(name, spec["inputs"])
-    return digest(versions)
+        versions["graph"] = build(
+            db,
+            db.org,
+            name,
+            project=project,
+            role=spec.get("initiator", "secretary"),
+            standard=data,
+        ).records
+    return encode(versions)
+
+
+def verify_pin(db, row, spec):
+    actual = pinned(db, spec)
+    if actual != row["pin"]:
+        before = json.loads(row["pin"]) if row["pin"].startswith("{") else {}
+        previous = before.get("graph", {})
+        current = json.loads(actual).get("graph", {})
+        changed = next(
+            (k for k in previous if k.startswith("path:") and previous[k] != current.get(k)),
+            spec["procedure"],
+        )
+        raise OnHold(
+            f"手順版の変更 {changed} 期待版 {digest(row['pin'])[:12]} 現行版 {digest(actual)[:12]} 再受付が必要です"
+        )
 
 
 def guard(org, row, spec):
     with read_only(org) as db:
         OperationService(db).require_open(row["generation"])
-        require(pinned(db, spec) == row["pin"], "手順版の変更")
+        verify_pin(db, row, spec)
     if "deadline" in spec and not row["cancel"]:
         require(instant(spec["deadline"]) > time.time(), "期限切れ")
 
@@ -211,7 +211,11 @@ async def execute(org, row):
         )
 
     def workflow_args(d):
-        args = {"team": field(d, "team"), "task": field(d, "task")}
+        args = {
+            "team": field(d, "team"),
+            "task": field(d, "task"),
+            "_verify_pin": lambda db: verify_pin(db, row, spec),
+        }
         if "event" in d:
             args["task"] = encode({"task": args["task"], "event": d["event"]})
         if "task_id" in d:
@@ -281,6 +285,8 @@ async def execute(org, row):
     async def workflow(params, opid):
         try:
             return await run_workflow(org, params["name"], project, **workflow_args(params))
+        except OnHold:
+            raise
         except Exception as exc:
             raise RuntimeError("子手順を照合してください") from exc
 

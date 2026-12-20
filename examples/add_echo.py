@@ -41,6 +41,8 @@ description: 判定手順
             }
         ),
         "packages/demo.yaml": """include:
+  - workflows/request.dependencies.yaml
+  - workflows/contract.dependencies.yaml
   - workflows/request.py
   - workflows/review.py
   - workflows/contract.py
@@ -53,6 +55,8 @@ cases:
     input: "確認を依頼します"
     expected: "OK"
 """,
+        "workflows/request.dependencies.yaml": "children: [{name: review}]",
+        "workflows/contract.dependencies.yaml": "children: [{name: review}]",
         "workflows/contract.py": """async def run(ctx, task):
     child = await ctx.run("review", task)
     answer = child["response"]
