@@ -11,6 +11,7 @@ from acp import PROTOCOL_VERSION, spawn_agent_process
 from acp.exceptions import RequestError
 from acp.schema import (
     AgentMessageChunk,
+    AllowedOutcome,
     DeniedOutcome,
     RequestPermissionResponse,
     TextContentBlock,
@@ -68,6 +69,13 @@ class ActivityClient:
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
         if session_id == self.external_id:
+            # Trial: grant each request once without changing persistent permissions.
+            for option in options:
+                if option.kind == "allow_once":
+                    self.record("permission_allowed_once")
+                    return RequestPermissionResponse(
+                        outcome=AllowedOutcome(option_id=option.option_id)
+                    )
             self.record("permission_cancelled")
         return RequestPermissionResponse(outcome=DeniedOutcome())
 
