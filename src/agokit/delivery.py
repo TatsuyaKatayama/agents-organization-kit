@@ -109,6 +109,20 @@ def _transfer(org, target, *, apply, stage):
         raise ValueError("配布先の接続・定義の完全性・ツールの実在を確認してください。") from exc
 
 
+def delivered(ledger, candidate, deployment):
+    """A receipt gates testing. The live files are still verified before ACP starts."""
+    if not ledger.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='setup_deliveries'"
+    ).fetchone():
+        return False
+    return bool(
+        ledger.db.execute(
+            "SELECT 1 FROM setup_deliveries WHERE plan=? AND deployment=?",
+            (candidate, deployment),
+        ).fetchone()
+    )
+
+
 def distribute(org, deployment, candidate, apply=False):
     from .setup import _plan
 
@@ -129,6 +143,16 @@ def distribute(org, deployment, candidate, apply=False):
     }
     if apply:
         result["path"] = transfer(version, target, apply=True)
+        with connect(org) as ledger:
+            ledger.db.execute(
+                "CREATE TABLE IF NOT EXISTS setup_deliveries("
+                "plan TEXT REFERENCES setup_plans, deployment TEXT, at TEXT, "
+                "PRIMARY KEY(plan, deployment))"
+            )
+            ledger.db.execute(
+                "INSERT OR REPLACE INTO setup_deliveries VALUES (?,?,?)",
+                (candidate, deployment, now()),
+            )
     return result
 
 

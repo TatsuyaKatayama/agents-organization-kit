@@ -37,10 +37,24 @@ class DeliveryTest(OrganizationCase):
                 "environments/local-tools.yaml",
             },
         )
-        self.assertFalse(self.run_cli(*self.test_cmd, exit_code=1)["ok"])
+        preview_cmd = "agokit " + " ".join(self.distribute)
+        self.assertEqual(
+            self.run_cli("setup")["next_actions"], [preview_cmd, preview_cmd + " --apply"]
+        )
+        with patch("agokit.setup.probes.probe") as probe:
+            for mode in ("--connect", "--prompt"):
+                error = self.run_cli(*self.test_cmd[:-1], mode, "--test-id", "early", error=True)
+                self.assertIn(preview_cmd, error)
+            probe.assert_not_called()
+        with connect(Organization.load(self.root)) as ledger:
+            self.assertEqual(ledger.db.execute("SELECT COUNT(*) FROM setup_tests").fetchone()[0], 0)
         root = Path(self.run_cli(*self.distribute, "--apply")["path"])
         self.assertEqual(root, Path(self.run_cli(*self.distribute, "--apply")["path"]))
-        self.run_cli(*self.test_cmd)
+        self.assertEqual(
+            self.run_cli("setup")["next_actions"], ["agokit " + " ".join(self.test_cmd)]
+        )
+        self.run_cli(*self.test_cmd, "--test-id", "early")
+        self.assertEqual(self.run_cli("setup")["next_actions"], ["agokit " + " ".join(self.apply)])
         self.run_cli(*self.apply)
         with patch("subprocess.run", side_effect=AssertionError):
             self.assertEqual(self.run_cli("status")["machines"][self.name]["state"], "ready")
@@ -56,6 +70,37 @@ class DeliveryTest(OrganizationCase):
         (root / "agents/checker.md").write_text("tampered")
         self.assertIn("配布先", self.run_cli(*ask, error=True))
         self.assertFalse(self.run_cli("deployment", "standby", self.name, exit_code=1)["ok"])
+
+    def test_failed_delivery_does_not_unlock_probe(self):
+        actions = self.run_cli("setup")["next_actions"]
+        with patch("agokit.delivery.transfer", side_effect=ValueError("unavailable")):
+            self.run_cli(*self.distribute, "--apply", error=True)
+        self.assertEqual(self.run_cli("setup")["next_actions"], actions)
+        self.run_cli(*self.distribute, "--apply")
+        with (
+            patch("agokit.delivery.transfer", side_effect=ValueError("sensitive")),
+            patch("agokit.setup.probes.probe") as probe,
+        ):
+            failed = self.run_cli(*self.test_cmd, exit_code=1)
+            probe.assert_not_called()
+        self.assertNotIn("sensitive", str(failed))
+        self.assertEqual(failed["next_actions"], actions)
+        self.assertEqual(self.run_cli("setup")["next_actions"], actions)
+        self.assertIn("配布成功記録", self.run_cli(*self.test_cmd, error=True))
+
+    def test_receipt_scope(self):
+        self.run_cli(*self.distribute, "--apply")
+        Path("deployments/second.yaml").write_text(self.definition.read_text())
+        key = self.run_cli("setup")["candidate"]
+        self.assertNotEqual(key, self.key)
+        for name in (self.name, "second"):
+            self.assertIn(
+                "配布成功記録",
+                self.run_cli(
+                    "deployment", "test", name, "--candidate", key, "--connect", error=True
+                ),
+            )
+            self.run_cli("deployment", "distribute", name, "--candidate", key, "--apply")
 
     def test_partial(self):
         Path("deployments/second.yaml").write_text(self.definition.read_text())
