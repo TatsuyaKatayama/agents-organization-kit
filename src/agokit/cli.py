@@ -132,6 +132,14 @@ def parser():
     register(flows)
     start.add_argument("--resume", type=int)
     start.add_argument("--release", default="")
+    from .generated import correct
+
+    correction = flows.add_parser("correct", help="保留した工程に担当者の訂正JSONを登録")
+    correction.add_argument("job", type=int)
+    correction.add_argument("--event", required=True)
+    correction.add_argument("--by", dest="role", required=True)
+    correction.add_argument("--file", type=Path, required=True)
+    correction.set_defaults(action="extension", handler=correct)
     start.set_defaults(action="workflow")
     review = flows.add_parser("decide", help="成果を確認して採否を記録")
     review.add_argument("job", type=int)

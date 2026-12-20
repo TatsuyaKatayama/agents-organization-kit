@@ -135,6 +135,10 @@ def restore(db, job, identity, release):
         from .workflow_gate import finish
 
         value = finish(db, job, event)
+    elif event["kind"] == "invalid_response":
+        if not event.get("corrected"):
+            raise ValueError("担当者の訂正回答が必要です")
+        value = event["corrected"]
     elif event["kind"] == "limit":
         if not release.strip():
             raise ValueError("上限解除の根拠が必要です")
@@ -151,6 +155,8 @@ def restore(db, job, identity, release):
 
             if nested["phase"] != "done" and not (nested["kind"] == "approval" and expired(nested)):
                 raise ValueError("子の判断待ちです")
+        if nested["kind"] == "invalid_response" and not nested.get("corrected"):
+            raise ValueError("子の訂正回答が必要です")
         if nested["kind"] == "limit" and not release.strip():
             raise ValueError("子の上限解除根拠が必要です")
     if event["kind"] != "child" or not json.loads(row["history"]).get(event["key"]):

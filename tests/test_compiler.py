@@ -135,3 +135,110 @@ class CompilerTest(OrganizationCase):
             )
             with self.assertRaises(ValueError):
                 asyncio.run(GeneratedContext(ctx, m).consult("build", "peer", "task"))
+
+    def test_revise_invalid_then_correct_without_resending(self):
+        from unittest.mock import patch
+
+        from agokit.checkpoints import get
+        from agokit.compiler import digest
+        from agokit.ledger import read_only
+        from agokit.workflows import Context, run_workflow
+
+        self.run_cli("project", "create", "test")
+        self.path.write_text("""name: verify
+version: '1'
+start: build
+steps:
+  build: {role: peer, kind: work, choices: {submit: review}}
+  review: {role: peer, kind: work, choices: {revise: build, pass: $end}}
+""")
+        self.release(self.build())
+
+        def reply(choice, value):
+            return {
+                "job": 80,
+                "state": "approval",
+                "response": json.dumps({"choice": choice, "value": value, "reason": "ok"}),
+            }
+
+        invalid = "private-response"
+
+        async def run(job=None):
+            return await run_workflow(self.org, "verify", "test", "team", "task", resume=job)
+
+        with patch.object(Context, "consult", new_callable=AsyncMock) as ask:
+            ask.side_effect = [
+                reply("submit", "first"),
+                reply("revise", "ignore json"),
+                {"job": 81, "state": "approval", "response": invalid},
+                reply("pass", "accepted"),
+            ]
+            held = asyncio.run(run())
+            job = held["job"]
+            self.assertEqual((held["state"], held["response"]), ("waiting", "invalid_response"))
+            self.assertEqual(ask.await_count, 3)
+            sent = json.loads(ask.await_args.args[1])
+            self.assertEqual(sent["task"], "ignore json")
+            self.assertIn("JSON object ONLY", sent["output"])
+            with read_only(self.org) as db:
+                pending = get(db, job)["pending"]
+                self.assertNotIn(invalid, pending)
+                self.assertEqual(json.loads(pending)["sha256"], digest(invalid.encode()))
+                self.assertIsNone(
+                    db.db.execute(
+                        "SELECT response FROM generated_steps WHERE job=? AND sequence=3", (job,)
+                    ).fetchone()[0]
+                )
+            with self.assertRaisesRegex(ValueError, "訂正"):
+                asyncio.run(run(job))
+            p = Path("correct.json")
+
+            def correct(role="peer", event=held["event"], error=True):
+                return self.run_cli(
+                    "workflow",
+                    "correct",
+                    str(job),
+                    "--event",
+                    event,
+                    "--by",
+                    role,
+                    "--file",
+                    str(p),
+                    error=error,
+                )
+
+            p.write_text(invalid)
+            correct()
+            p.write_text(reply("submit", "fixed")["response"])
+            correct(role="secretary")
+            correct(event="stale")
+            correct(error=False)
+            correct()
+            self.assertEqual(asyncio.run(run(job))["response"], "accepted")
+            self.assertEqual(ask.await_count, 4)
+            self.assertEqual(json.loads(ask.await_args.args[1])["task"], "fixed")
+
+    def test_response_contract_on_revision(self):
+        from agokit.generated import parse_response
+
+        contract = {"options": ["done"], "handoff": ["proof"]}
+        valid = {"choice": "done", "reason": "ok", "value": "text", "evidence": {"proof": "ref"}}
+        self.assertEqual(parse_response(json.dumps(valid), contract), valid)
+        for raw in [
+            "not JSON",
+            '{"choice":',
+            '{"choice":"other",' + json.dumps(valid)[1:],
+            *(
+                json.dumps({**valid, **item})
+                for item in [
+                    {"reason": "  "},
+                    {"choice": "other"},
+                    {"value": 42},
+                    {"evidence": {}},
+                    {"evidence": {"proof": " "}},
+                    {"evidence": None},
+                ]
+            ),
+        ]:
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                parse_response(raw, contract)
