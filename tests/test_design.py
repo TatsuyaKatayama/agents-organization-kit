@@ -74,7 +74,7 @@ class DesignTest(OrganizationCase):
     def prepare(self):
         self.run_cli("project", "create", "test")
         self.run_cli("runtime", "add", "engine", "--command", "python")
-        for name in ("secretary", "organization-reviewer"):
+        for name in ("secretary", "organization-reviewer", "organization-designer"):
             self.run_cli("deployment", "add", name, "--agent", name, "--runtime", "engine")
         self.org = Organization.load(self.root)
         self.design = {"id": "team", "version": "1", "body": {"goal": "fast"}}
@@ -97,9 +97,127 @@ class DesignTest(OrganizationCase):
     def review(self, key, **kw):
         return asyncio.run(
             review_organization(
-                self.org, "test", key, self.design, "secretary", "organization-reviewer", **kw
+                self.org,
+                "test",
+                key,
+                self.design,
+                "secretary",
+                "organization-reviewer",
+                designer="organization-designer",
+                expected_version=self.design["version"],
+                expected_sha256=digest(self.design),
+                **kw,
             )
         )
+
+    def test_review_expected_version_sha_and_designer(self):
+        self.prepare()
+
+        def call(**kw):
+            return asyncio.run(
+                review_organization(
+                    self.org, "test", "w2", self.design, secretary="secretary", **kw
+                )
+            )
+
+        good = {
+            "expected_version": "1",
+            "expected_sha256": digest(self.design),
+            "designer": "organization-designer",
+            "reviewer": "organization-reviewer",
+        }
+
+        self.assertEqual(call(reviewer="organization-reviewer")["state"], "held")
+        self.assertEqual(self.review("a")["state"], "owner_pending")
+        self.assertEqual(self.ask.call_count, 1)
+
+        # 三項目が揃い一致する場合は審査へ進む。
+        self.assertEqual(call(**good)["state"], "owner_pending")
+        self.assertEqual(self.ask.call_count, 2)
+
+        # 期待版の不一致は held。dispatch しない。
+        for bad in (
+            dict(good, expected_version="2"),
+            dict(good, expected_sha256="0" * 64),
+        ):
+            before = self.ask.call_count
+            self.assertEqual(call(**bad)["state"], "held", bad)
+            self.assertEqual(self.ask.call_count, before, bad)
+
+        # 審査担当と設計担当の兼任は held。dispatch しない。
+        before = self.ask.call_count
+        self.assertEqual(
+            call(**dict(good, designer="organization-reviewer", reviewer="organization-reviewer"))[
+                "state"
+            ],
+            "held",
+        )
+        self.assertEqual(self.ask.call_count, before)
+
+    def test_initial_plan_cli(self):
+        from hashlib import sha256
+
+        from agokit.bootstrap import ScriptDriver
+        from agokit.deployment import Deployment
+        from agokit.setup import SetupService
+
+        self.prepare()
+        names = ["secretary", "organization-designer", "organization-reviewer"]
+        for name in names:
+            path = self.root / "deployments" / (name + ".yaml")
+            path.write_text(path.read_text(encoding="utf8") + "\ndelivery: true\n", encoding="utf8")
+        org = Organization.load(self.root, draft=True)
+        candidate = SetupService(org).plan()["candidate"]
+        pin = ScriptDriver.pin(b"check")
+        definitions = {
+            name: {
+                "agent": name,
+                "version": Deployment.load(org, name, resolve=False).summary()["revision"],
+                "sha256": sha256((org.root / "agents" / (name + ".md")).read_bytes()).hexdigest(),
+            }
+            for name in names
+        }
+        data = {
+            "candidate": candidate,
+            "machines": dict.fromkeys(names, "C"),
+            "workspace_roles": dict.fromkeys(names, "read"),
+            "definitions": definitions,
+            "procedures": {pin: {"check": "check"}},
+            "requirements": [
+                {
+                    "phase": "common",
+                    "deployment": "secretary",
+                    "name": "client",
+                    "version": "1",
+                    "acceptance": "ok",
+                    "limit": "1",
+                    "procedure": pin,
+                }
+            ],
+            "expires": "2099-01-01T00:00:00+00:00",
+            "project": "test",
+            "contract": "install",
+        }
+        path = self.root / "config.json"
+        path.write_text(json.dumps(data))
+        args = ("service", "initial-setup-stage", "common", "config.json")
+        self.assertFalse(self.run_cli(*args)["applied"])
+        definitions["secretary"]["sha256"] = "a" * 64
+        path.write_text(json.dumps(data))
+        self.run_cli(*args, error=True)
+
+    def test_standard_templates(self):
+        designer = self.root / "agents/organization-designer.md"
+        flow = self.root / "workflows/initial_setup.py"
+        original = designer.read_bytes()
+        designer.unlink()
+        flow.write_text("# local edits", encoding="utf8")
+        result = self.run_cli("design", "install")
+        self.assertEqual(result["added"], ["agents/organization-designer.md"])
+        self.assertEqual(designer.read_bytes(), original)
+        self.assertIn("workflows/initial_setup.py", result["diff"])
+        self.assertEqual(flow.read_text(encoding="utf8"), "# local edits")
+        self.assertFalse(self.run_cli("design", "install")["added"])
 
     def test_review(self):
         self.prepare()

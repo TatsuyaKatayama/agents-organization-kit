@@ -1,0 +1,10 @@
+{
+  "agents/secretary.md": "secretary.md",
+  "skills/agokit-management/SKILL.md": "management.md",
+  "agents/organization-designer.md": "organization-designer.md",
+  "agents/organization-reviewer.md": "organization-reviewer.md",
+  "skills/dacum-analysis/SKILL.md": "dacum-analysis.md",
+  "skills/star-model-review/SKILL.md": "star-model-review.md",
+  "workflows/initial_setup.py": "initial_setup.py",
+  "workflows/initial_roles.yaml": "initial_roles.yaml"
+}

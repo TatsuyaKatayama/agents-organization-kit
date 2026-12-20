@@ -118,6 +118,10 @@ for f in (root / "rtm").glob("*.md"):
         key, *cells = (x.strip() for x in line.strip("|").split("|"))
         if not re.fullmatch(r"[A-Z][A-Z0-9_-]*[0-9]+", key):
             continue
+        # BOOT の試験内訳は親要件の件数に含めない。
+        if re.fullmatch(r"T-[A-Z]+-\d+", key) and cells[0].startswith("BOOT-"):
+            assert cells[0][:7] in rows, (key, cells[0])
+            continue
         assert key not in rows, key
         rows[key] = cells
 

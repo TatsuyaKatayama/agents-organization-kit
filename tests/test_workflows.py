@@ -41,7 +41,7 @@ class WorkflowTest(OrganizationCase):
 
     def test_nested_runs(self):
         self.assertEqual(self.run_cli("team", "list")[0]["approver"], "secretary")
-        self.assertEqual(len(self.run_cli("workflow", "list")), 3)
+        self.assertEqual(len(self.run_cli("workflow", "list")), 4)
         result = self.execute()
         self.assertIn("照合", result["response"])
         rows = self.run_cli("job", "list")
