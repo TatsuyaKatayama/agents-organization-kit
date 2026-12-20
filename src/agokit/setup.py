@@ -19,6 +19,16 @@ from .runtime import DeploymentManager
 from .workflows import Team
 
 
+def _test_actions(name, key, needs_delivery):
+    args = f"{name} --candidate {key}"
+    if needs_delivery:
+        preview = f"agokit deployment distribute {args}"
+        yield preview
+        yield preview + " --apply"
+        return
+    yield f"agokit deployment test {args} --connect"
+
+
 def _plan(ledger, key):
     row = ledger.db.execute("SELECT * FROM setup_plans WHERE id=?", (key,)).fetchone()
     if not row:
@@ -106,13 +116,10 @@ class SetupService:
             for name, t in targets.items():
                 if t["test"] == "passed":
                     continue
-                if t["delivery"]:
-                    preview = f"agokit deployment distribute {name} --candidate {key}"
-                    info["next_actions"].extend([preview, preview + " --apply"])
-                info["next_actions"].append(
-                    f"agokit deployment test {name} --candidate {key} --connect"
-                )
-            info["next_actions"].append(f"agokit setup --apply {key}")
+                pending = t["delivery"] and not delivery.delivered(ledger, key, name)
+                info["next_actions"].extend(_test_actions(name, key, pending))
+            if not info["next_actions"]:
+                info["next_actions"].append(f"agokit setup --apply {key}")
             return info
 
     def test(self, key, name, mode, test_id):
@@ -137,6 +144,12 @@ class SetupService:
                 raise ValueError("試験 ID が必要です。")
             org = load_version(self.org.base, plan["config"])
             target = Deployment.load(org, name)
+            if target.delivery and not delivery.delivered(ledger, key, name):
+                preview, apply = _test_actions(name, key, True)
+                raise OnHold(
+                    f"この候補・配置の配布成功記録がありません。{preview} で一覧を確認し、"
+                    f"承認範囲で {apply} を実行後、setup で次の操作を確認してください。"
+                )
             if ledger.db.execute(
                 "SELECT 1 FROM setup_tests WHERE deployment=? AND state IN ('reserved','sending','unknown')",
                 (name,),
@@ -176,9 +189,11 @@ class SetupService:
 
         binary = None
         detail = None
+        checking_delivery = bool(target.delivery)
         try:
-            if target.delivery:
+            if checking_delivery:
                 delivery.transfer(org, target)
+                checking_delivery = False
             binary = probes.executable_hash(target)
             verify(org.root, plan["config"])
             passed = asyncio.run(probes.probe(target, mode, mark_prompt))
@@ -187,8 +202,12 @@ class SetupService:
                 detail = "unexpected_response"
         except Exception as exc:  # noqa: BLE001 - do not expose runtime output or secrets
             state = "error"
-            detail = type(exc).__name__
+            detail = "delivery_check_failed" if checking_delivery else type(exc).__name__
         with connect(self.org) as ledger:
+            if detail == "delivery_check_failed":
+                ledger.db.execute(
+                    "DELETE FROM setup_deliveries WHERE plan=? AND deployment=?", (key, name)
+                )
             ledger.db.execute(
                 """UPDATE setup_tests SET state=CASE WHEN ?='error' THEN CASE WHEN state='sending' THEN 'unknown' ELSE 'failed' END ELSE ? END,
                 binary=?,detail=?,at=? WHERE id=? AND state IN ('reserved','sending')""",
@@ -200,7 +219,7 @@ class SetupService:
 
     @staticmethod
     def _result(row):
-        return {
+        result = {
             "test_id": row["id"],
             "deployment": row["deployment"],
             "mode": row["mode"],
@@ -208,6 +227,15 @@ class SetupService:
             "ok": row["state"] == "passed",
             "detail": row["detail"],
         }
+
+        if row["detail"] == "delivery_check_failed":
+            result["guidance"] = (
+                "配布確認に失敗し、ACP試験は開始していません。配布一覧・接続先・定義・ツールを確認し、"
+                "必要な場合のみ承認範囲で配布してから接続を再試験してください。"
+                "試験IDを指定する場合は新しいIDを使用してください。"
+            )
+            result["next_actions"] = list(_test_actions(row["deployment"], row["plan"], True))
+        return result
 
     def apply(self, key):
         return self._apply(key, None)

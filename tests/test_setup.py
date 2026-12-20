@@ -24,7 +24,12 @@ class SetupTest(OrganizationCase):
         plan = self.run_cli("setup")
         key = plan["candidate"]
         args = ("deployment", "test", "checker-local", "--candidate", key)
-        self.assertTrue(self.run_cli(*args, "--connect", "--test-id", "first")["ok"])
+        self.assertNotIn("deployment distribute", str(plan["next_actions"]))
+        with patch("agokit.setup.delivery.transfer") as transfer:
+            result = self.run_cli(*args, "--connect", "--test-id", "first")
+            transfer.assert_not_called()
+        self.assertTrue(result["ok"])
+        self.assertNotIn("guidance", result)
         self.assertIn("課金", self.run_cli(*args, "--prompt", error=True))
         with patch("agokit.probes.probe") as probe:
             self.assertTrue(self.run_cli(*args, "--connect", "--test-id", "first")["ok"])

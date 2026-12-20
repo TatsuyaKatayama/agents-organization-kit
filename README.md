@@ -62,8 +62,10 @@ teams:
 ```powershell
 $plan = agokit --json setup | ConvertFrom-Json
 $plan | ConvertTo-Json -Depth 6
-agokit deployment test checker-kiro --candidate $plan.candidate --connect
+$plan.next_actions
 ```
+
+配置ごとに `next_actions` を上から確認します。配布が必要な場合は `deployment distribute` で一覧を確認し、承認範囲で同じコマンドに `--apply` を付けて配布します。配布後は `agokit --json setup` を再取得します。候補が変われば一覧確認からやり直します。同じ候補で `next_actions` に接続試験が現れたら `agokit deployment test checker-kiro --candidate $plan.candidate --connect` を実行します。試験後も候補を再取得します。最後の `setup --apply` は構成承認まで実行しません。
 
 `--connect` は実際に ACP セッションを開き、プロンプトを送らずに閉じます。応答まで確かめる場合だけ `--connect` を `--prompt --test-id check-001` に置き換えます。モデルの利用料が発生する場合があります。同じ試験 ID の再指定では再送しません。
 
