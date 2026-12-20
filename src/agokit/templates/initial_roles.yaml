@@ -1,0 +1,4 @@
+# 右辺は deployments/ に作る配置名。実機・ランタイム・認証情報をここに埋め込まない。
+secretary: secretary
+designer: organization-designer
+reviewer: organization-reviewer

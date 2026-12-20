@@ -158,5 +158,5 @@ children:
 1. 管理案件、利用枠、秘書のACP配置を確認する。既存組織は必要に応じて agokit design install で標準資産を追加する。専用の organization-reviewer を秘書と同じ runtime の別配置にし、接続を確認する。審査のために対象組織のチームを作る必要はない。
 2. skills/dacum-analysis/SKILL.md に従い原資料から抽出する。agokit design validate で不備を直し、確定した分析を design record で版別保存する。
 3. agokit design knowledge で設計9項目と調整6手段を調べ、出典と適用例を区別する。各案で選択理由、代替案、保留条件を残す。公開済みなら search_docs、search_capabilities、inspect_capability で既存の手順と利用条件を確認する。未公開の機能を実行できると推定しない。
-4. 設計案を固定して agokit design review-organization に渡す。指摘は秘書が回収し、改版と差分・影響を前回の依頼IDに結び付けて再審査する。不明時はジョブを照合し、無条件で再送しない。
+4. 設計案を固定して agokit design review-organization に --designer、--expected-version、--expected-sha256 とともに渡す。指摘は秘書が回収し、改版と差分・影響を前回の依頼IDに結び付けて再審査する。不明時はジョブを照合し、無条件で再送しない。
 5. owner_pending になった版とハッシュ、審査根拠をオーナーに提示する。承認証跡を照合してから配置する。設計変更時は再審査する。

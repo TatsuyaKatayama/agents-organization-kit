@@ -5,7 +5,6 @@ import re
 import shutil
 from contextlib import suppress
 from dataclasses import dataclass
-from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -102,20 +101,15 @@ def _prepare(root: Path, organization_name: str) -> None:
     ):
         (root / name).mkdir(parents=True)
 
-    templates = files("agokit") / "templates"
-    for source, target in (
-        ("secretary.md", "agents/secretary.md"),
-        ("management.md", "skills/agokit-management/SKILL.md"),
-    ):
-        (root / target).write_bytes((templates / source).read_bytes())
+    from .starter import install_files
+
+    install_files(root)
     (root / ".gitignore").write_text("/.agokit/\n/workspaces/\n.env\n", encoding="utf-8")
     config = {"name": organization_name, "secretary": "secretary"}
     (root / "organization.yaml").write_text(
         yaml.safe_dump(config, allow_unicode=True), encoding="utf-8"
     )
-    from .design_cli import install
-
-    install(Organization.load(root, draft=True))
+    Organization.load(root, draft=True)
 
 
 def read_markdown(path: Path) -> tuple[dict, str]:

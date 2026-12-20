@@ -2,31 +2,20 @@
 
 import asyncio
 import json
-from importlib.resources import files
 from pathlib import Path
 
-from . import authoring, work_analysis
+from . import work_analysis
 from .knowledge import catalog, reading
 from .organization import Organization
-from .organization_review import REVIEWER, review_organization
+from .organization_review import review_organization
 
 
 def install(org):
     org = Organization.load(org.base, draft=True)
 
-    def body(name):
-        return (files("agokit") / "templates" / (name + ".md")).read_text(encoding="utf8")
+    from .starter import install_files
 
-    added = []
-    for name in ("dacum-analysis", "star-model-review"):
-        path = org.root / "skills" / name / "SKILL.md"
-        if not path.exists():
-            authoring.skill_add(org, name, body(name))
-            added.append(name)
-    if REVIEWER not in org.agents:
-        authoring.agent_add(org, REVIEWER, body(REVIEWER), ["star-model-review"])
-        added.append(REVIEWER)
-    return {"added": added, "scope": "draft"}
+    return install_files(org.root)
 
 
 def register(commands):
@@ -45,7 +34,15 @@ def register(commands):
         sub(name).add_argument("document", type=Path)
     p = sub("review-organization")
     p.add_argument("document", type=Path)
-    for option in ("project", "request", "secretary", "reviewer"):
+    for option in (
+        "project",
+        "request",
+        "secretary",
+        "reviewer",
+        "designer",
+        "expected-version",
+        "expected-sha256",
+    ):
         p.add_argument("--" + option, required=True)
     for option in ("previous", "diff", "impact"):
         p.add_argument("--" + option)

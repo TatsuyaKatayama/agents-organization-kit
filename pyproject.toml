@@ -22,7 +22,7 @@ agokit = "agokit.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-agokit = ["templates/*.md"]
+agokit = ["templates/*.md", "templates/*.json", "templates/*.yaml", "templates/*.py"]
 
 [tool.ruff]
 line-length = 100

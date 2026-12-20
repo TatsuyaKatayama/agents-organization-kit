@@ -21,6 +21,11 @@ def register(commands):
         p.set_defaults(action="extension", handler=manage, operation=name)
         return p
 
+    p = command("initial-setup-stage")
+    p.add_argument("phase", choices=("diagnose", "base", "connect", "definitions", "common"))
+    p.add_argument("document", type=Path)
+    p.add_argument("--plan")
+    p.add_argument("--machine")
     p = command("setup-stage")
     p.add_argument(
         "phase",
@@ -51,6 +56,24 @@ def register(commands):
 
 
 def manage(org, operation, **args):
+    if operation == "initial-setup-stage":
+        from .organization import Organization
+        from .templates.initial_setup import build
+
+        draft = Organization.load(org.base, draft=True)
+        data = json.loads(args["document"].read_text(encoding="utf8"))
+        try:
+            parent = build(draft, data)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError("初期構築の設定が不足しています") from exc
+        if not args.get("plan"):
+            return {"plan": parent.digest, "applied": False}
+        return parent.stage(
+            args["plan"],
+            args["phase"],
+            machine=args.get("machine"),
+            finish=args["phase"] == "common" and not args.get("machine"),
+        )
     if operation == "setup-stage":
         import runpy
 

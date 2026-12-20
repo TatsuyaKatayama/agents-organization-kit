@@ -3,8 +3,10 @@
 import json
 
 from . import dispatch
+from .connections import audit
 from .deployment import Deployment
 from .execution import OnHold
+from .ledger import now
 from .library import WorkflowLibrary, field, require
 from .organization import validate_id
 from .run_store import digest, encode
@@ -103,6 +105,9 @@ async def review_organization(
     diff=None,
     impact=None,
     authorize=None,
+    expected_version=None,
+    expected_sha256=None,
+    designer=None,
 ):
     try:
         validate_id(request)
@@ -110,8 +115,43 @@ async def review_organization(
         version = field(design, "version")
         require(isinstance(design.get("body"), dict) and design["body"], "設計本文がありません")
         sha = digest(design)
+        matched = bool(designer and version == expected_version and sha == expected_sha256)
+        audit(
+            org,
+            "review-input",
+            now(),
+            project=project,
+            request=request,
+            version=version,
+            sha256=sha,
+            expected_version=expected_version,
+            expected_sha256=expected_sha256,
+            designer=designer,
+            secretary=secretary,
+            reviewer=reviewer,
+            result="match" if matched else "reject",
+        )
+        require(matched, "設計担当・期待版・SHA256が欠落または不一致")
         author = Deployment.load(org, secretary, resolve=False)
         inspector = Deployment.load(org, reviewer, resolve=False)
+        creator = author
+        if any(v is not None for v in (expected_version, expected_sha256, designer)):
+            require(
+                all((designer, expected_version, expected_sha256)),
+                "設計担当・版・SHA256を指定してください",
+            )
+            creator = Deployment.load(org, designer, resolve=False)
+            require(
+                creator.agent not in (author.agent, inspector.agent), "設計担当が兼任しています"
+            )
+        if expected_version is not None:
+            require(version == expected_version, "期待される版と不一致")
+        if expected_sha256 is not None:
+            require(sha == expected_sha256, "期待されるSHA256と不一致")
+        if designer is not None:
+            require(
+                designer not in (secretary, reviewer), "designerは秘書とレビュワーと別であること"
+            )
         require(
             author.agent == org.secretary
             and inspector.agent == REVIEWER
@@ -150,6 +190,9 @@ async def review_organization(
                 },
                 "job": job,
                 "target": target,
+                "author": creator.agent,
+                "submitter": author.agent,
+                "reviewer": inspector.agent,
                 "version": version,
             }
 
@@ -160,7 +203,7 @@ async def review_organization(
             operations={"review": ask},
         )
         args = {
-            "author": org.secretary,
+            "author": creator.agent,
             "reviewer": REVIEWER,
             "conditions": list(CHECKS),
             "artifact": {
@@ -168,6 +211,11 @@ async def review_organization(
                 "design": design,
                 "deployment": rev,
                 "secretary": author.summary()["revision"],
+                **(
+                    {"designer": creator.summary()["revision"], "submitter": author.agent}
+                    if designer
+                    else {}
+                ),
             },
         }
         prior = None
@@ -213,7 +261,7 @@ async def owner_decision(org, project, request, design, *, owner, authorize, dec
         result = read_review(lib, validate_id(request))
         require(
             classify(result, sha) == "owner_pending"
-            and owner not in (org.secretary, REVIEWER)
+            and owner not in (org.secretary, REVIEWER, result.get("author"), result.get("reviewer"))
             and latest(lib, result["target"])[0] == request,
             "合格版と決裁者を確認してください",
         )

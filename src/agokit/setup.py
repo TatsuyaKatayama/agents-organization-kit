@@ -237,10 +237,28 @@ class SetupService:
             result["next_actions"] = list(_test_actions(row["deployment"], row["plan"], True))
         return result
 
+    @staticmethod
+    async def workspace_trial(cwd, request, inputs, output, trial, actor):
+        from .workspace_trial import workspace_trial
+
+        return await workspace_trial(cwd, request, inputs, output, trial, actor)
+
     def apply(self, key):
         return self._apply(key, None)
 
     def _apply(self, key, owner):
+        from contextlib import ExitStack
+
+        from .intake import claim_file
+
+        with ExitStack() as locks:
+            try:
+                locks.enter_context(claim_file(self.org, "setup-application"))
+            except OSError as exc:
+                raise OnHold("構成適用と再接続が競合しています") from exc
+            return self._apply_locked(key, owner)
+
+    def _apply_locked(self, key, owner):
         from .bootstrap import guard
 
         with read_only(self.org) as ledger:

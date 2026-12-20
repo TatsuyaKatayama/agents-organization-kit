@@ -51,7 +51,10 @@ CONTRACTS = {
         "inspect_monitor build_monitor test_monitor register_monitor",
     ),
     "user_workflow": ("name team task", "workflow"),
-    "review-organization": ("design secretary reviewer", ""),
+    "review-organization": (
+        "design secretary reviewer designer expected_version expected_sha256",
+        "",
+    ),
 }
 
 
@@ -260,6 +263,9 @@ async def execute(org, row):
             data["design"],
             data["secretary"],
             data["reviewer"],
+            designer=data["designer"],
+            expected_version=data["expected_version"],
+            expected_sha256=data["expected_sha256"],
             previous=digest(data["previous"]) if data.get("previous") else None,
             diff=data.get("diff"),
             impact=data.get("impact"),

@@ -33,7 +33,7 @@ class AuthoringTest(OrganizationCase):
         self.run_cli("agent", "add", "Secretary", "--instructions", "work", error=True)
         self.run_cli("skill", "add", "../bad", "--instructions", "work", error=True)
         self.assertIn("workflow create", self.run_cli("guide")["instructions"])
-        self.assertEqual(len(self.run_cli("agent", "list")), 2)
+        self.assertEqual(len(self.run_cli("agent", "list")), 3)
 
     def test_check_never_runs_code(self):
         path = Path("workflows/probe.py")
