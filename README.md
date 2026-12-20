@@ -384,6 +384,9 @@ agokit workflow decide 2 accept --by secretary --reason "案件への採用を�
 役割の指定は単一ユーザーの組織実験用であり、本人認証は行いません。
 
 `workflows/<名前>.py` に `async def run(ctx, task)` を定義し、文字列を返します。
+子手順を呼ぶ組織Pythonは、[依存定義](docs/ワークフロー構築ガイド.md)を
+`workflows/<親名>.dependencies.yaml` に用意し、親と合わせて試験・承認してください。
+
 `await ctx.consult(役割, 質問)` で依頼、`await ctx.run(名前, 依頼文)` で子手順を起動し、
 `ctx.review(子ID, 真偽値, 理由)` で決裁、`ctx.note(内容, artifact=参照先)` で経過を記録します。
 出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。

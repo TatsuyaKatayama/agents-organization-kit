@@ -94,6 +94,22 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 `agokit workflow decide 3 accept --by secretary --reason "提出条件を確認"` で採否を記録する。
 判断材料が足りなければ保留し、ユーザーに相談する。
 
+## 子手順を使う前の確認
+
+組織Pythonで `ctx.run` や `ctx.standard` を使うときは、分岐先を含む全候補を
+`workflows/<親名>.dependencies.yaml` に列挙し、親と一緒に配布する。
+例として `ctx.run("verify", task, role="reviewer")` と標準の待機を使う場合は次のように書く。
+
+```yaml
+children:
+  - {name: verify, role: reviewer}
+  - {name: wait, kind: standard}
+```
+
+`agokit workflow check <親名>` で孫まで調べる。警告があれば別名や補助関数も点検する。
+子なしのPythonは宣言不要。既存の親に宣言を追加した場合は再試験・再承認する。
+実行中に版が変わった場合は旧実行の送信・投入実績を照合するまで再依頼しない。
+
 ## 相談と決裁
 
 起案前に `team show` で相談・作業委任・技能・成果物の条件を確認する。相談には Python の
