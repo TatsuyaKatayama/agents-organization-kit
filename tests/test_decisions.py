@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import yaml
 from test_cli import OrganizationCase
 
+from agokit.coordination import reconcile
 from agokit.decisions import ApprovalManager, ApprovalTarget, DecisionManager
 from agokit.execution import Access, OnHold, ToolExecutor, VersionRef
 from agokit.ledger import connect
@@ -170,6 +171,8 @@ class DecisionTests(OrganizationCase):
         with self.assertRaises(ConnectionError):
             self.dispatch(request, handler)
         self.assertEqual(self.run_cli("status", "--snapshot")["jobs"][0]["state"], "unknown")
+        with self.assertRaisesRegex(ValueError, "承認"):
+            reconcile(self.org, 1, "secretary", "succeeded", "log:7")
         with self.assertRaises(OnHold):
             self.dispatch(request, handler)
         with connect(self.org) as ledger:
