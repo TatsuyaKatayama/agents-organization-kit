@@ -6,6 +6,7 @@ import unicodedata
 from .execution import Access, OnHold, PermissionResult
 from .jobs import JobManager
 from .ledger import FINAL, now
+from .reconciliation import has_unresolved_effects
 
 
 class Denied(ValueError):
@@ -85,7 +86,7 @@ class WorkflowManager(JobManager):
         if (
             row["current_attempt"] != attempt
             or row["state"] in (*FINAL, "unknown", "suspended")
-            or self._unconfirmed(job)
+            or has_unresolved_effects(self.ledger, job)
         ):
             raise OnHold("有効な試行を確認してください。")
         self.versions.check(job, attempt)

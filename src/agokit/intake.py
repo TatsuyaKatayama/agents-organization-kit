@@ -10,6 +10,7 @@ from .execution import OnHold
 from .ledger import connect, now
 from .operations import OperationService
 from .planning import fingerprint
+from .reconciliation import has_unresolved_effects, record_recovery
 
 _current = ContextVar("agokit_operation", default=None)
 
@@ -164,26 +165,6 @@ def recover(ledger):
             )
 
 
-def _record_recovery(ledger, table, key, actor, outcome, evidence):
-    ledger.db.execute(
-        "INSERT INTO recoveries VALUES (?,?,?,?,?,?)",
-        (table + ":" + key, table, actor, outcome, evidence, now()),
-    )
-    ledger.db.execute(f"UPDATE {table} SET state='reconciled' WHERE id=?", (key,))
-
-
-def reconcile_job_call(ledger, job, attempt, actor, outcome, evidence):
-    """Share the job decision only with its unambiguous admission record."""
-    calls = ledger.rows(
-        """SELECT id FROM operation_calls WHERE job=? AND attempt=?
-           AND kind IN ('ask','workflow') AND state='unknown' LIMIT 2""",
-        job,
-        attempt,
-    )
-    if len(calls) == 1:
-        _record_recovery(ledger, "operation_calls", calls[0]["id"], actor, outcome, evidence)
-
-
 def reconcile(org, key, outcome, evidence, *, test=False):
     if not evidence.strip():
         raise ValueError("照合根拠を指定してください。")
@@ -196,13 +177,11 @@ def reconcile(org, key, outcome, evidence, *, test=False):
         if not row:
             raise ValueError("結果不明の処理 ID を確認してください。")
         if not test and row["job"]:
-            from .jobs import JobManager
-
             job = row["job"]
             current = ledger._job(job)
             if (
                 current["current_attempt"] != row["attempt"]
-                or JobManager(ledger)._unconfirmed(job)
+                or has_unresolved_effects(ledger, job)
                 or ledger.has_open_children(job)
             ):
                 raise OnHold("外部処理と子ジョブの照合が必要です。")
@@ -217,6 +196,6 @@ def reconcile(org, key, outcome, evidence, *, test=False):
                     actor="user",
                     note=evidence,
                 )
-        _record_recovery(ledger, table, key, "user", outcome, evidence)
+        record_recovery(ledger, key, "user", outcome, evidence, test=test)
         OperationService(ledger).finish_stop()
         return {"id": key, "outcome": outcome}
