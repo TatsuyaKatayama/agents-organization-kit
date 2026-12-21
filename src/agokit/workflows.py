@@ -50,6 +50,14 @@ class Team:
             raise ValueError("起案できる役割を proposers に指定してください。")
         if validate_id(data["approver"]) not in roles:
             raise ValueError("決裁者がチームに存在しません。")
+        # Trial snapshots made the implicit approval default explicit. Normalize
+        # only that marker before validation and versioning, preserving other rules.
+        policy = data.get("coordination")
+        if isinstance(policy, dict) and policy.get("publication") == {
+            "approval": "required",
+            "reason": "legacy-default",
+        }:
+            del policy["publication"]
         team = cls(name, **data)
         coordination.validate(org, team)
         return team

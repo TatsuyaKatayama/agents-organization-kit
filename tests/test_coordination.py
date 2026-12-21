@@ -3,6 +3,8 @@ from pathlib import Path
 import yaml
 from test_cli import OrganizationCase
 
+from agokit.organization import Organization
+from agokit.workflows import Team, config_version
 from examples.add_echo import add_echo
 
 
@@ -39,6 +41,22 @@ class CoordinationTest(OrganizationCase):
         return self.run_cli(
             "workflow", "decide", "1", choice, "--by", role, "--reason", "照合済み", error=error
         )
+
+    def test_legacy_publication_marker_preserves_team_version(self):
+        org = Organization.load(self.root, draft=True)
+        decision = {"rule": "single", "voters": [self.team["approver"]]}
+        self.policy(decision=decision)
+        original = Team.load(org, "demo")
+        marker = {"approval": "required", "reason": "legacy-default"}
+        self.policy(decision=decision, publication=marker)
+        loaded = Team.load(org, "demo")
+        self.assertEqual(loaded, original)
+        self.assertEqual(config_version(org, loaded), config_version(org, original))
+        for policy in (None, {**marker, "approval": "not-required"}, {**marker, "extra": True}):
+            with self.subTest(policy=policy):
+                self.policy(publication=policy)
+                with self.assertRaisesRegex(ValueError, "coordination"):
+                    Team.load(org, "demo")
 
     def test_majority_frozen_on_creation(self):
         self.policy(decision={"rule": "majority", "voters": ["secretary", "reviewer", "planner"]})
