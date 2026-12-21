@@ -189,6 +189,9 @@ class DecisionTests(OrganizationCase):
     def test_unknown_workflow_cannot_vote_or_delegate(self):
         with connect(self.org) as ledger:
             ledger.db.execute("UPDATE jobs SET state='unknown' WHERE id=1")
+            ledger.db.execute(
+                "INSERT INTO operation_calls(id,kind,state,job,attempt) VALUES('w','workflow','unknown',1,1)"
+            )
         for action in (("decide", "1", "accept"), ("delegate", "1", "--to", "reviewer")):
             error = self.run_cli(
                 "workflow", *action, "--by", "secretary", "--reason", "try", error=True
@@ -198,6 +201,11 @@ class DecisionTests(OrganizationCase):
         args = ("workflow", "reconcile", "1", "succeeded", "--evidence", "run:42", "--by")
         self.run_cli(*args, "reviewer", error=True)
         self.assertEqual(self.run_cli(*args, "secretary")["state"], "approval")
+        with connect(self.org) as ledger:
+            receipt = ledger.rows("SELECT * FROM recoveries WHERE id='operation_calls:w'")[0]
+            self.assertEqual(receipt["actor"], self.org.secretary)
+            self.assertEqual(receipt["evidence"], "run:42")
+            self.assertEqual(receipt["outcome"], "succeeded")
         self.run_cli(*args, "secretary", error=True)
         self.run_cli("workflow", "decide", "1", "accept", "--reason", "confirmed")
         job = self.run_cli("job", "show", "1")

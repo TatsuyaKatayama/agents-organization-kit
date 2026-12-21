@@ -259,6 +259,12 @@ class JobManager:
                 actor=actor,
                 note=options.get("evidence") if action == "reconcile" else None,
             )
+            if action == "reconcile":
+                from .intake import reconcile_job_call
+
+                reconcile_job_call(
+                    self.ledger, job, attempt, actor, options["outcome"], options["evidence"]
+                )
             self.db.execute(
                 "INSERT INTO job_commands VALUES (?,?,?,?,?)", (*key, digest, json.dumps(result))
             )
@@ -306,6 +312,7 @@ class JobManager:
                 or not evidence.strip()
                 or outcome not in ("failed", "cancelled", "succeeded")
                 or self.ledger.workflow_owner(job)
+                or self.ledger.has_open_children(job)
             ):
                 raise ValueError("結果不明の手動ジョブ、確認結果、根拠を指定してください。")
             self.db.execute(
