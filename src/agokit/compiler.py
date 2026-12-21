@@ -1,11 +1,11 @@
 """Build and release trusted workflows from validated YAML."""
 
 import ast
-import hashlib
 import json
 import sys
 from pathlib import Path
 
+from .dependencies import sha as digest
 from .ledger import connect, read_only
 from .organization import validate_id
 from .route_definition import validate
@@ -16,10 +16,6 @@ TABLE = """CREATE TABLE IF NOT EXISTS workflow_releases(
     name TEXT COLLATE NOCASE, version TEXT, manifest TEXT NOT NULL,
     source BLOB NOT NULL, approval TEXT NOT NULL, tests TEXT NOT NULL,
     active INTEGER NOT NULL, PRIMARY KEY(name, version))"""
-
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 def artifact(org, key):

@@ -1,6 +1,5 @@
 """Trusted Python workflows with team-scoped requests, reviews and child jobs."""
 
-import hashlib
 import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -120,15 +119,15 @@ def config_version(org, team):
     if not team.requests:
         fields.pop("requests")
     config = json.dumps([org.name, org.secretary, fields], sort_keys=True)
-    return hashlib.sha256(config.encode()).hexdigest()
+    return sha(config.encode())
 
 
-def _workflow_context(ctx, name, content, job, agent, pinned):
+def _workflow_context(ctx, identity, job, deployment, pinned):
     def check(execution, operation):
         return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
 
     executor = ToolExecutor(check)
-    _, deployment = _deployment(ctx.org, ctx.team, ctx.role)
+    name, agent = identity["name"], identity["agent"]
     # v0.1 has one request and one attempt per workflow job.
     resolved = {
         "job_id": job,
@@ -144,7 +143,7 @@ def _workflow_context(ctx, name, content, job, agent, pinned):
         "task_refs": (ctx.route.task,) if ctx.route else (),
         "version_refs": (
             *pinned,
-            VersionRef("workflow", name, hashlib.sha256(content).hexdigest()),
+            VersionRef("workflow", name, identity["version"]),
         ),
     }
     if ctx.execution is not None:
@@ -154,7 +153,7 @@ def _workflow_context(ctx, name, content, job, agent, pinned):
         organization_id=ctx.org.name,
         requester_id=agent,
         project_id=ctx.project,
-        config_version=config_version(ctx.org, ctx.team),
+        config_version=identity["config"],
         **resolved,
     )
 
@@ -370,7 +369,9 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                 dependency_check(
                     plan.signatures[name][1] == digest(manifest), "公開版の変更 " + name
                 )
-            dependency_check(plan.files.get(name) == sha(content), "DEPENDENCY_CHANGED " + name)
+        version = sha(content)
+        if not builtin:
+            dependency_check(plan.files.get(name) == version, "DEPENDENCY_CHANGED " + name)
         if ctx.verify_pin:
             ctx.verify_pin(db)
         from .intake import bind
@@ -399,6 +400,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         )
         bind(db, job)
         checkpoints.schema(db.db)
+        deployment = _deployment(ctx.org, ctx.team, ctx.role)
         identity = {
             **({"dependencies": plan.pin, "graph": plan.records} if plan else {}),
             "name": name,
@@ -409,18 +411,17 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             "scope": scope,
             "agent": agent,
             "config": config_version(ctx.org, ctx.team),
-            "version": hashlib.sha256(content).hexdigest(),
+            "version": version,
             "candidate": manifest["candidate"] if manifest else None,
-            "task": hashlib.sha256(task.encode()).hexdigest(),
+            "task": sha(task.encode()),
             "refs": repr(pinned),
-            "deployment": repr(_deployment(ctx.org, ctx.team, ctx.role)),
+            "deployment": repr(deployment),
         }
         if builtin:
             identity["builtin"] = True
         if resume is not None:
             checkpoints.restore(db, job, identity, release)
             db.attach(job, ctx.session)
-            executor, execution = _workflow_context(ctx, name, content, job, agent, pinned)
         else:
             db.db.execute(
                 "INSERT INTO workflow_boundaries(job,identity) VALUES(?,?)",
@@ -433,13 +434,12 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                     "INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"])
                 )
             db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
-            executor, execution = _workflow_context(
-                ctx, name, content, job, db._active(ctx.session)["agent"], pinned
-            )
+        executor, execution = _workflow_context(ctx, identity, job, deployment[1], pinned)
+        if resume is None:
             refs = [
                 *execution.version_refs,
                 VersionRef("config", ctx.team.name, execution.config_version),
-                VersionRef("input", name, hashlib.sha256(task.encode()).hexdigest()),
+                VersionRef("input", name, identity["task"]),
             ]
             if execution.deployment_ref:
                 refs.append(execution.deployment_ref)
