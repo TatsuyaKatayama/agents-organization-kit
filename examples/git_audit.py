@@ -26,9 +26,7 @@ def git_audit_request(repository, base, target, tests, *, previous="", context="
         if git("rev-parse", "--verify", revision + "^{commit}").strip() != revision:
             raise ValueError("監査対象のコミットが一致しません")
     git("merge-base", "--is-ancestor", base, target)
-    diff = git(
-        "diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", base, target, "--"
-    )
+    diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", base, target, "--")
     if previous:
         instruction = "前回指摘のみ再監査。未解消事項または解消根拠を200字以内で報告。"
         material = "前回指摘\n" + previous
