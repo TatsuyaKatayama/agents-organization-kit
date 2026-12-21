@@ -232,11 +232,16 @@ async def _invoke(executor, tool, name, ctx, args, org, token, internal, availab
         values = tool.validate_input(args)
     except (TypeError, ValueError):
         return ToolResult("error", error="input")
-    try:
+
+    def authorize():
         for permission in sorted(tool.permissions):
             executor.authorize(ctx, permission)
         executor.authorize(ctx, name)
-        if not (internal and name in CONTROL) and not available():
+
+    control = internal and name in CONTROL
+    try:
+        authorize()
+        if not control and not available():
             return ToolResult("hold", error="resource")
         if not tool.binding.readonly:
             if not org or not ctx.job_id or not token or org.name != ctx.organization_id:
@@ -258,7 +263,7 @@ async def _invoke(executor, tool, name, ctx, args, org, token, internal, availab
                 job = db._job(ctx.job_id)
                 if job["current_attempt"] != ctx.attempt_id or job["project"] != ctx.project_id:
                     return ToolResult("denied", error="stale")
-                if not (internal and name in CONTROL):
+                if not control:
                     from .intake import gate
 
                     gate(db)
@@ -271,13 +276,14 @@ async def _invoke(executor, tool, name, ctx, args, org, token, internal, availab
                         ).fetchone()
                     ):
                         return ToolResult("hold", error="unresolved")
-                for permission in sorted(tool.permissions):
-                    executor.authorize(ctx, permission)
-                executor.authorize(ctx, name)
-                if db.db.execute(
-                    "SELECT 1 FROM invocations WHERE job=? AND operation=? AND state='unknown'",
-                    (ctx.job_id, name),
-                ).fetchone():
+                authorize()
+                if (
+                    control
+                    and db.db.execute(
+                        "SELECT 1 FROM invocations WHERE job=? AND operation=? AND state='unknown'",
+                        (ctx.job_id, name),
+                    ).fetchone()
+                ):
                     return ToolResult("hold", error="unresolved")
                 db.db.execute(
                     "INSERT INTO invocations VALUES (?,?,?,?,?,'unknown',?,NULL)",

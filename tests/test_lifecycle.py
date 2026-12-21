@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from test_cli import OrganizationCase
 
+from agokit.execution import OnHold
 from agokit.intake import activity
 from agokit.ledger import connect, now
 from agokit.organization import Organization
@@ -22,6 +23,19 @@ class LifecycleTest(OrganizationCase):
         self.assertEqual(self.run_cli("setup", "--apply", self.key)["activated"], ["checker-local"])
         self.run_cli("start")
         self.run_cli("project", "create", "demo")
+
+    def test_duplicate_admission(self):
+        self.apply()
+        org = Organization.load(self.root)
+        with activity(org, "ask", ["work"], token="one"):
+            for token, reason in (("one", "操作 ID"), ("two", "同じ処理"), (None, "同じ処理")):
+                with (
+                    self.assertRaisesRegex(OnHold, reason),
+                    activity(org, "ask", ["work"], token=token),
+                ):
+                    self.fail("duplicate accepted")
+        with activity(org, "ask", ["work"], token="two"):
+            pass
 
     def test_daily(self):
         self.apply()

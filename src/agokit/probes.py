@@ -117,9 +117,10 @@ class WorkspaceClient(ProbeClient):
     denied = False
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
-        if session_id == self.external_id:
+        response = await super().request_permission(session_id, tool_call, options, **kwargs)
+        if session_id == self.external_id and response.outcome.outcome != "selected":
             self.denied = True
-        return await super().request_permission(session_id, tool_call, options, **kwargs)
+        return response
 
 
 async def probe_workspace(org, target, project, trial, *, read_only=False):

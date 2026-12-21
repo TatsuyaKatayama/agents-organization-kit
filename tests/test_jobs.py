@@ -186,6 +186,35 @@ class JobTest(OrganizationCase):
         self.change("reconcile", "check", outcome="cancelled", evidence="worker-log:2")
         self.assertEqual(self.change("retry", "retry")["current_attempt"], 2)
 
+    def test_reconcile_only_matching_admission(self):
+        with connect(self.org) as db:
+            db.update_job(1, self.sid, "running")
+            db.db.executemany(
+                "INSERT INTO operation_calls(id,kind,state,job,attempt) VALUES(?,?,'unknown',1,?)",
+                [("a", "ask", 1), ("b", "registry", 1), ("c", "ask", 2)],
+            )
+        self.change("cancel", "stop")
+        for _ in range(2):
+            self.change("reconcile", "check", outcome="failed", evidence="worker-log:2")
+        with connect(self.org) as db:
+            self.assertEqual(
+                dict(db.db.execute("SELECT id,state FROM operation_calls")),
+                {"a": "reconciled", "b": "unknown", "c": "unknown"},
+            )
+            self.assertEqual(len(db.rows("SELECT * FROM recoveries")), 1)
+
+    def test_ambiguous_admissions_require_individual_evidence(self):
+        with connect(self.org) as db:
+            db.update_job(1, self.sid, "running")
+            db.db.executemany(
+                "INSERT INTO operation_calls(id,kind,state,job,attempt) VALUES(?,'ask','unknown',1,1)",
+                [("a",), ("b",)],
+            )
+        self.change("cancel", "stop")
+        self.change("reconcile", "check", outcome="failed", evidence="worker-log:2")
+        with connect(self.org) as db:
+            self.assertEqual(len(db.rows("SELECT * FROM operation_calls WHERE state='unknown'")), 2)
+
     def test_update_and_event_are_atomic(self):
         with self.assertRaises(sqlite3.IntegrityError), connect(self.org) as db:
             db._record(1, self.sid, "updated", "running", cause=999)

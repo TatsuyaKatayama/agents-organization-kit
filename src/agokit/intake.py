@@ -74,22 +74,18 @@ def activity(org, kind, identity, *, token=None, job=None):
     with claim_file(org, key):
         with connect(org) as ledger:
             generation = gate(ledger)
-            if ledger.db.execute(
-                "SELECT 1 FROM operation_calls WHERE digest=? AND state IN ('reserved','sending','unknown')",
-                (digest,),
-            ).fetchone():
-                raise OnHold("同じ処理が進行中または結果不明です。")
+            request = fingerprint([kind, token]) if token is not None else None
             if token is not None and (
                 not token.strip()
                 or ledger.db.execute(
-                    "SELECT 1 FROM operation_calls WHERE evidence=?",
-                    (fingerprint([kind, token]),),
+                    "SELECT 1 FROM operation_calls WHERE evidence=?", (request,)
                 ).fetchone()
             ):
                 raise OnHold("この操作 ID は既に使用されています。")
-            ledger.db.execute(
+            admission = ledger.db.execute(
                 """INSERT INTO operation_calls(id,generation,kind,state,owner,pid,started,updated,digest,evidence)
-                VALUES (?,?,?,'reserved',?,?,?,?,?,?)""",
+                VALUES (?,?,?,'reserved',?,?,?,?,?,?)
+                ON CONFLICT(digest) WHERE state IN ('reserved','sending','unknown') DO NOTHING""",
                 (
                     key,
                     generation,
@@ -99,9 +95,11 @@ def activity(org, kind, identity, *, token=None, job=None):
                     now(),
                     now(),
                     digest,
-                    fingerprint([kind, token]) if token else None,
+                    request,
                 ),
             )
+            if not admission.rowcount:
+                raise OnHold("同じ処理が進行中または結果不明です。")
         with connect(org) as ledger:
             if (
                 gate(ledger) != generation
@@ -166,6 +164,26 @@ def recover(ledger):
             )
 
 
+def _record_recovery(ledger, table, key, actor, outcome, evidence):
+    ledger.db.execute(
+        "INSERT INTO recoveries VALUES (?,?,?,?,?,?)",
+        (table + ":" + key, table, actor, outcome, evidence, now()),
+    )
+    ledger.db.execute(f"UPDATE {table} SET state='reconciled' WHERE id=?", (key,))
+
+
+def reconcile_job_call(ledger, job, attempt, actor, outcome, evidence):
+    """Share the job decision only with its unambiguous admission record."""
+    calls = ledger.rows(
+        """SELECT id FROM operation_calls WHERE job=? AND attempt=?
+           AND kind IN ('ask','workflow') AND state='unknown' LIMIT 2""",
+        job,
+        attempt,
+    )
+    if len(calls) == 1:
+        _record_recovery(ledger, "operation_calls", calls[0]["id"], actor, outcome, evidence)
+
+
 def reconcile(org, key, outcome, evidence, *, test=False):
     if not evidence.strip():
         raise ValueError("照合根拠を指定してください。")
@@ -199,10 +217,6 @@ def reconcile(org, key, outcome, evidence, *, test=False):
                     actor="user",
                     note=evidence,
                 )
-        ledger.db.execute(
-            "INSERT INTO recoveries VALUES (?,?,?,?,?,?)",
-            (table + ":" + key, table, "user", outcome, evidence, now()),
-        )
-        ledger.db.execute(f"UPDATE {table} SET state='reconciled' WHERE id=?", (key,))
+        _record_recovery(ledger, table, key, "user", outcome, evidence)
         OperationService(ledger).finish_stop()
         return {"id": key, "outcome": outcome}

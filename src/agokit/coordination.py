@@ -116,6 +116,8 @@ def revoke(org, job, role, reason):
 
 def reconcile(org, job, role, outcome, evidence):
     """Confirm the result before allowing ordinary voting on a disconnected workflow."""
+    from .intake import reconcile_job_call
+    from .jobs import JobManager
     from .organization import Organization
     from .workflows import Team
 
@@ -126,24 +128,18 @@ def reconcile(org, job, role, outcome, evidence):
         owner = db.workflow_owner(job)
         if not owner or row["state"] != "unknown" or db.has_open_children(job):
             raise ValueError("未終了の子がない結果不明のジョブを指定してください。")
-        if db.db.execute(
-            """SELECT 1 FROM approvals a JOIN approval_uses u ON u.approval=a.id
-                         WHERE a.job=? AND u.state='unknown'""",
-            (job,),
-        ).fetchone():
-            raise ValueError("先に承認の行使結果を照合してください。")
-        from .jobs import JobManager
-
         if JobManager(db)._unconfirmed(job):
-            raise ValueError("先に外部処理を照合してください。")
+            raise ValueError("先に外部処理と承認の行使結果を照合してください。")
         current = Organization.load(org.root)
         team = Team.load(current, owner["team"])
         if role != team.approver:
             raise ValueError("現在の責任者が照合してください。")
-        sid = db.open_session(row["project"], team.agent(current, role))["id"]
+        agent = team.agent(current, role)
+        sid = db.open_session(row["project"], agent)["id"]
         db.attach(job, sid)
         state = "approval" if outcome == "succeeded" else "failed"
         result = db._record(job, sid, "reconciliation", state, note=evidence)
+        reconcile_job_call(db, job, row["current_attempt"], agent, outcome, evidence)
         db.close_session(sid)
         return result
 

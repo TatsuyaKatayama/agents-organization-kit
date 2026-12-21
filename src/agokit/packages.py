@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from .configuration import hashes as file_hashes
 from .deployment import Deployment, definition
 from .organization import Organization, validate_id
 from .workflows import Team
@@ -70,7 +71,7 @@ def assets(org, team):
 
 
 def manifest(team, files):
-    hashes = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
+    hashes = file_hashes(files)
     revision = hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
     return {"format": 1, "team": team, "revision": revision, "files": hashes}
 
