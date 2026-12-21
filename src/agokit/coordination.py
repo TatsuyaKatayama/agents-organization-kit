@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from .deployment import skill_texts
 from .ledger import connect
 from .organization import validate_id
+from .reconciliation import has_unresolved_effects, reconcile_job_call
 
 RULES = {"single", "majority", "unanimous"}
 
@@ -116,8 +117,6 @@ def revoke(org, job, role, reason):
 
 def reconcile(org, job, role, outcome, evidence):
     """Confirm the result before allowing ordinary voting on a disconnected workflow."""
-    from .intake import reconcile_job_call
-    from .jobs import JobManager
     from .organization import Organization
     from .workflows import Team
 
@@ -128,7 +127,7 @@ def reconcile(org, job, role, outcome, evidence):
         owner = db.workflow_owner(job)
         if not owner or row["state"] != "unknown" or db.has_open_children(job):
             raise ValueError("未終了の子がない結果不明のジョブを指定してください。")
-        if JobManager(db)._unconfirmed(job):
+        if has_unresolved_effects(db, job):
             raise ValueError("先に外部処理と承認の行使結果を照合してください。")
         current = Organization.load(org.root)
         team = Team.load(current, owner["team"])

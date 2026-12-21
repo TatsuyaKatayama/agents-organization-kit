@@ -8,6 +8,7 @@ from .coordination import allow, policy
 from .execution import Access, OnHold, PermissionResult
 from .ledger import now
 from .organization import Organization
+from .reconciliation import has_unresolved_effects
 
 
 def expiry(value: datetime | None):
@@ -30,9 +31,7 @@ class PermissionManager:
 
     def check_state(self, job):
         row, owner, rule = self._scope(job)
-        from .jobs import JobManager
-
-        if row["state"] == "unknown" or JobManager(self.db)._unconfirmed(job):
+        if row["state"] == "unknown" or has_unresolved_effects(self.db, job):
             raise OnHold("未終了または結果不明の処理を照合してください。")
         if row["state"] != "approval":
             raise ValueError("判定可能なワークフローのジョブを指定してください。")

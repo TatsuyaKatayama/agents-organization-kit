@@ -437,3 +437,19 @@ class Ledger:
         return self._record(
             job, session, "decision" if decision else "updated", state, note, artifact
         )
+
+    def save_job_state(self, row, state, reasons, at):
+        """Persist the attempt and its CLI projection within the caller's transaction."""
+        job, number = row["id"], row["current_attempt"]
+        # Preserve the original jobs.state projection for SQL and CLI consumers.
+        display = "approval" if state == "waiting" and reasons == ["approval"] else state
+        updated = self.db.execute(
+            """UPDATE jobs SET state=?, updated_at=?, revision=revision+1
+               WHERE id=? AND current_attempt=? AND revision=?""",
+            (display, at, job, number, row["revision"]),
+        )
+        if updated.rowcount != 1:
+            raise ValueError("別の更新が先に確定しました。")
+        self.db.execute(
+            "UPDATE attempts SET state=? WHERE job=? AND attempt=?", (state, job, number)
+        )

@@ -1,4 +1,8 @@
-"""Attempt-scoped job transitions inside a ledger transaction."""
+"""Keep work resumable across attempts, waits and handoffs.
+
+JobManager decides the next state. The ledger persists it, EventStore records
+the change and reconciliation checks outstanding effects in the same transaction.
+"""
 
 import hashlib
 import json
@@ -7,6 +11,7 @@ from dataclasses import asdict
 from .execution import OnHold, TaskRef, VersionRef
 from .history import EventStore, VersionManager
 from .ledger import FINAL, now
+from .reconciliation import has_unresolved_effects, reconcile_job_call
 
 REASONS = ("resource", "dependency", "child", "response", "approval", "user_input", "conflict")
 
@@ -125,25 +130,6 @@ class JobManager:
                 owners = [(e["resolver"], e["owner"]) for e in entries]
                 raise OnHold(f"必須待機の循環または解消担当の変更です。{job} {key} {owners}")
 
-    def _unconfirmed(self, job):
-        return (
-            self.db.execute(
-                "SELECT 1 FROM invocations WHERE job=? AND state='unknown'", (job,)
-            ).fetchone()
-            is not None
-            or self.db.execute(
-                "SELECT 1 FROM external_work WHERE job=? AND state NOT IN ('stopped','finished')",
-                (job,),
-            ).fetchone()
-            is not None
-            or self.db.execute(
-                """SELECT 1 FROM approval_uses u JOIN approvals a ON a.id=u.approval
-               WHERE a.job=? AND u.state='unknown'""",
-                (job,),
-            ).fetchone()
-            is not None
-        )
-
     def record(
         self, job, session, kind, state, note=None, artifact=None, *, actor=None, cause=None
     ):
@@ -173,7 +159,7 @@ class JobManager:
                 if state == "running" and attempt["remaining_ms"] == 0:
                     raise OnHold("実行予算を使い切っています。")
         if state in FINAL:
-            if self.ledger.has_open_children(job) or self._unconfirmed(job):
+            if self.ledger.has_open_children(job) or has_unresolved_effects(self.ledger, job):
                 raise OnHold("未終了の子または結果不明の行使があります。")
             self.db.execute(
                 """UPDATE waits SET resolved_at=?,outcome=? WHERE job=? AND attempt=?
@@ -190,18 +176,7 @@ class JobManager:
             )
             state = "waiting"
         reasons = self.ledger.reasons(job, number)
-        # Preserve the original jobs.state projection for SQL and CLI consumers.
-        display = "approval" if state == "waiting" and reasons == ["approval"] else state
-        updated = self.db.execute(
-            """UPDATE jobs SET state=?, updated_at=?, revision=revision+1
-               WHERE id=? AND current_attempt=? AND revision=?""",
-            (display, at, job, number, row["revision"]),
-        )
-        if updated.rowcount != 1:
-            raise ValueError("別の更新が先に確定しました。")
-        self.db.execute(
-            "UPDATE attempts SET state=? WHERE job=? AND attempt=?", (state, job, number)
-        )
+        self.ledger.save_job_state(row, state, reasons, at)
         event_id = EventStore(self.ledger).append_event(
             row,
             session,
@@ -246,7 +221,9 @@ class JobManager:
             raise ValueError("試行または更新番号が古いため、状態を再取得してください。")
         self._live(row)
         old = self.attempt(job, attempt)
-        if self._unconfirmed(job) or (row["state"] == "unknown" and action != "reconcile"):
+        if has_unresolved_effects(self.ledger, job) or (
+            row["state"] == "unknown" and action != "reconcile"
+        ):
             raise OnHold("処理結果の照合が必要です。")
         self.db.execute("SAVEPOINT transition_job")
         try:
@@ -260,8 +237,6 @@ class JobManager:
                 note=options.get("evidence") if action == "reconcile" else None,
             )
             if action == "reconcile":
-                from .intake import reconcile_job_call
-
                 reconcile_job_call(
                     self.ledger, job, attempt, actor, options["outcome"], options["evidence"]
                 )
@@ -417,7 +392,7 @@ class JobManager:
             prior = self.attempt(job, n)["state"]
             if (
                 self.ledger.has_open_children(job)
-                or self._unconfirmed(job)
+                or has_unresolved_effects(self.ledger, job)
                 or prior == "unknown"
                 or (prior == "running" and not (job == root and stopped))
             ):
