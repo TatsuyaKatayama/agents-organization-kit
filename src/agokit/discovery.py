@@ -44,8 +44,9 @@ def term_score(query, item):
         *item.get("technical_uses", ()),
         *(c["name"] for c in item.get("concepts", ())),
     ):
-        if query in normalize(word):
-            return 0 if query == normalize(word) else 1
+        term = normalize(word)
+        if query in term:
+            return 0 if query == term else 1
     name = normalize(item["name"])
     if name == query or any(normalize(a) == query for a in item["aliases"]):
         return 0
@@ -56,9 +57,27 @@ def term_score(query, item):
     return None
 
 
+def search_visible(items, word, documents):
+    """Rank authorized publications, materializing excerpts only up to the response limit."""
+    hits = []
+    for key, item in items.items():
+        if documents != (item["kind"] == "doc"):
+            continue
+        rank = score(word, item)
+        if rank is not None:
+            hits.append((rank, key))
+    return bounded(
+        snippet(items[key], word)
+        if documents
+        else {k: items[key][k] for k in ("name", "kind", "purpose", "version")}
+        for _, key in sorted(hits)
+    )
+
+
 def bounded(items):
-    result = {"status": "ok" if items else "empty", "items": [], "truncated": False}
+    result = {"status": "empty", "items": [], "truncated": False}
     for item in items:
+        result["status"] = "ok"
         if (
             len(result["items"]) >= 5
             or len(canonical({**result, "items": [*result["items"], item]})) > 2000
@@ -289,21 +308,7 @@ class DiscoveryService:
                 ):
                     return {"status": "invalid"}
                 word = normalize(query)
-                hits = []
-                for key, data in items.items():
-                    if (operation == "search_docs") != (data["kind"] == "doc"):
-                        continue
-                    rank = score(word, data)
-                    if rank is not None:
-                        hits.append((rank, key))
-                result = bounded(
-                    [
-                        snippet(items[key], word)
-                        if operation == "search_docs"
-                        else {k: items[key][k] for k in ("name", "kind", "purpose", "version")}
-                        for _, key in sorted(hits)
-                    ]
-                )
+                result = search_visible(items, word, operation == "search_docs")
             if items != self._snapshot(ctx, operation, until):
                 return denied
             if time.monotonic() >= until or datetime.now(UTC) >= ctx.deadline:

@@ -1,0 +1,192 @@
+"""Native ACP harness conventions. No organization or workflow policy here."""
+
+import json
+import logging
+import re
+import shlex
+import subprocess
+from contextlib import contextmanager
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from acp.exceptions import RequestError
+
+from . import hosts, receiver, wsl
+from .budgets import amount
+from .organization import read_markdown
+
+
+class HarnessError(ValueError):
+    """A deployment or role check failed before the task was sent."""
+
+
+def kind(command):
+    argv = command[4:] if wsl.distribution(command) else command
+    exe = PureWindowsPath(argv[0]).stem.lower()
+    if exe == "kiro-cli" and argv[1:2] == ["acp"]:
+        return "kiro"
+    if exe == "codex-acp" or (
+        exe == "node" and len(argv) > 1 and "codex-acp" in PureWindowsPath(argv[1]).parts
+    ):
+        return "codex"
+    return None
+
+
+def launch_at(target, path):
+    """Start the configured command at an already verified native directory."""
+    if target.remote:
+        argv, _ = hosts.launch(target.remote, target.command, "probe")
+        argv[-1] = f"cd {shlex.quote(path)} && exec {shlex.join(target.command)}"
+        return argv
+    if wsl.distribution(target.command):
+        return [*target.command[:3], "--cd", path, *target.command[3:]]
+    return target.command
+
+
+def project_path(target, workspace):
+    if target.remote:
+        return PurePosixPath(target.remote["root"]) / workspace.name
+    if wsl.distribution(target.command):
+        _, remote = wsl.launch(target.command, workspace)
+        return PurePosixPath(remote)
+    return workspace
+
+
+def launch_role(target, project, asset_path):
+    """The project remains the work location. Only the agent startup cwd differs."""
+    path = str(receiver.role_directory(project, Path(asset_path).name))
+    return launch_at(target, path), path
+
+
+def files(root, target, native):
+    """Render only the selected role and its transitive skill set."""
+    if native == "codex":
+        yield "AGENTS.md", target.instructions.encode()
+    else:
+        role = "agokit-" + target.agent
+        config = {
+            "name": role,
+            "description": target.agent,
+            "prompt": target.instructions,
+            "resources": ["skill://" + key for key in target.skills],
+        }
+        yield f".kiro/agents/{role}.json", json.dumps(config, ensure_ascii=False).encode()
+    for key, body in target.skills.items():
+        source = root / "skills" / key / "SKILL.md"
+        if source.resolve() != source:
+            raise ValueError("スキル定義のリンク先を確認してください。")
+        meta, _ = read_markdown(source)
+        if isinstance(meta.get("description"), str) and meta["description"].strip():
+            yield f".agents/skills/{key}/SKILL.md", source.read_bytes()
+            continue
+        description = body.splitlines()[0].lstrip("# ").strip()[:100] or key
+        header = json.dumps(description, ensure_ascii=False)
+        yield (
+            f".agents/skills/{key}/SKILL.md",
+            f"---\nname: {key}\ndescription: {header}\n---\n{body}\n".encode(),
+        )
+
+
+async def new_session(conn, cwd, target, *, native=None, project=None):
+    options = {}
+    if native == "kiro":
+        options["kiro"] = {"modeId": "agokit-" + target.agent}
+    elif native == "codex" and project:
+        options["additional_directories"] = [project]
+    session = await conn.new_session(cwd=cwd, mcp_servers=[], **options)
+    verify_role(session, target, native)
+    return session
+
+
+def verify_role(session, target, native):
+    if (
+        native == "kiro"
+        and getattr(getattr(session, "modes", None), "current_mode_id", None)
+        != "agokit-" + target.agent
+    ):
+        raise HarnessError("Kiro の担当モードが一致しません。配布と v3 の設定を確認してください。")
+
+
+@contextmanager
+def codex_notifications():
+    # Python SDK 1.1 has no route for this optional Codex status notification.
+    # Only ignore its method-not-found log. Never ignore request failures.
+    def supported(record):
+        return not (
+            record.args == ("quota/status_update",)
+            and record.exc_info
+            and isinstance(record.exc_info[1], RequestError)
+            and record.exc_info[1].code == -32601
+        )
+
+    logger = logging.getLogger("acp.connection")
+    logger.addFilter(supported)
+    try:
+        yield
+    finally:
+        logger.removeFilter(supported)
+
+
+def kiro_catalog(target):
+    cmd = target.command
+    offset = 4 if not target.remote and wsl.distribution(cmd) else 0
+    if kind(cmd) != "kiro":
+        return []
+    args = [cmd[offset], "chat", "--list-models"]
+    if target.remote:
+        argv, _ = hosts.launch(target.remote, args, "probe")
+        argv[-1] = "exec " + shlex.join(args)
+    else:
+        argv = [*cmd[:offset], *args]
+    result = subprocess.run(
+        argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True
+    )
+    return re.findall(r"(?m)^[ *]+([\w.:-]+)\s+[\d.]+x\s+credits\b", result.stdout.decode())
+
+
+def shared_picker(info):
+    meta = getattr(info.agent_capabilities, "field_meta", None)
+    kiro = meta.get("kiro") if isinstance(meta, dict) else None
+    return isinstance(kiro, dict) and kiro.get("sharedModelPicker") is True
+
+
+def kiro_metadata(meter, meta, usage):
+    if not isinstance(meta, dict) or meter.closed:
+        return
+    # KAS session_usage.credits is cumulative, including restored turns.
+    if meta.get("kind") == "turn_completion":
+        summaries = meta.get("promptTurnSummaries")
+        for entry in summaries if isinstance(summaries, list) else []:
+            if not isinstance(entry, dict) or entry.get("unit") != "credit":
+                continue
+            try:
+                raw = Decimal(str(entry["usage"]))
+                if not raw.is_finite() or raw < 0:
+                    raise ValueError("不正な利用実績です。")
+                value = raw.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
+                amount(value)
+            except (KeyError, ValueError, InvalidOperation):
+                meter.conflict = True
+            else:
+                meter.conflict |= meter.credit is not None and meter.credit != value
+                meter.credit = value
+        if meter.conflict:
+            usage.pop("credits", None)
+        elif meter.credit is not None:
+            usage["credits"] = str(meter.credit)
+    data = meta.get("breakdown")
+    if isinstance(data, dict):
+        usage["context_breakdown"] = {
+            k: data[k]["tokens"]
+            for k in (
+                "tools",
+                "contextFiles",
+                "memory",
+                "kiroResponses",
+                "yourPrompts",
+                "sessionFiles",
+            )
+            if isinstance(data.get(k), dict)
+            and type(data[k].get("tokens")) is int
+            and data[k]["tokens"] >= 0
+        }

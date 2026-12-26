@@ -1,14 +1,11 @@
 """One ACP turn per CLI invocation. No transaction spans a network or process wait."""
 
 import asyncio
-import logging
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 
 from acp import PROTOCOL_VERSION, spawn_agent_process
-from acp.exceptions import RequestError
 from acp.schema import (
     AgentMessageChunk,
     AllowedOutcome,
@@ -18,32 +15,12 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from . import models, progress, usage, wsl
+from . import harness, models, progress, usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
 from .metering import BeforeSend, Meter, ResponseOverflow, bounded_prompt
 from .organization import Organization
-
-
-@contextmanager
-def codex_notifications():
-    # Python SDK 1.1 has no route for this optional Codex status notification.
-    # Only ignore its method-not-found log. Never ignore request failures.
-    def supported(record):
-        return not (
-            record.args == ("quota/status_update",)
-            and record.exc_info
-            and isinstance(record.exc_info[1], RequestError)
-            and record.exc_info[1].code == -32601
-        )
-
-    logger = logging.getLogger("acp.connection")
-    logger.addFilter(supported)
-    try:
-        yield
-    finally:
-        logger.removeFilter(supported)
 
 
 class ActivityClient:
@@ -109,8 +86,22 @@ class ActivityClient:
 
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):
+    native = deployment.native
+    if deployment.delivery:
+        from .delivery import ensure, preflight
+
+        try:
+            path, workspace = await asyncio.to_thread(preflight, client.org, deployment, cwd.name)
+        except ValueError as exc:
+            raise harness.HarnessError(str(exc)) from exc
     argv, agent_cwd = deployment.command, str(cwd)
-    if deployment.remote:
+    project = None
+    if native:
+        argv, agent_cwd = await asyncio.to_thread(harness.launch_role, deployment, workspace, path)
+        project = str(workspace)
+        if not deployment.remote and not wsl.distribution(deployment.command):
+            cwd = Path(agent_cwd)
+    elif deployment.remote:
         from .hosts import launch
 
         argv, agent_cwd = await asyncio.to_thread(launch, deployment.remote, argv, cwd.name)
@@ -133,6 +124,8 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
+            if native == "codex":
+                args["additional_directories"] = [project]
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
                 client.mode = "resume"
@@ -144,18 +137,21 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
                 raise RestoreUnsupported(
                     "この接続先は履歴復元に未対応です。--handoff で要約を渡せます。"
                 )
+            harness.verify_role(session, deployment, native)
             client.external_id = client.restore_id
             prompt = task
         else:
-            session = await conn.new_session(cwd=agent_cwd, mcp_servers=[])
+            session = await harness.new_session(
+                conn, agent_cwd, deployment, native=native, project=project
+            )
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
         await models.select(conn, info, session, client, deployment)
         if deployment.delivery:
-            from .delivery import ensure, preflight
-
-            path = await asyncio.to_thread(preflight, client.org, deployment)
-            prompt = f"配布済み定義の参照先: {path}\n{prompt}"
+            if native:
+                prompt = f"案件作業場所: {project}\n{prompt}"
+            else:
+                prompt = f"配布済み定義の参照先: {path}\n{prompt}"
         if client.usage["model"].get("mismatch"):
             raise models.ModelError("送信前にモデル設定が変更されました。")
         if client.bridge:
@@ -232,10 +228,6 @@ async def ask(
         org, "ask", [deployment, project, task, parent, source, handoff], token=command_id
     ):
         target = Deployment.load(org, deployment)
-        if target.delivery:
-            from .delivery import preflight
-
-            await asyncio.to_thread(preflight, org, target)
         require_environment(org, target)
         workspace = org.workspace(project)
         with connect(org) as ledger:
@@ -288,7 +280,7 @@ async def ask(
         management = None
         deadline = client.deadline = now + timedelta(seconds=timeout)
         try:
-            with codex_notifications():
+            with harness.codex_notifications():
                 async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()):
                     reason = await turn(client, target, workspace, task)
                     if reason == "end_turn" and bridge:
@@ -301,6 +293,9 @@ async def ask(
             if state == "approval" and route:
                 with connect(org) as ledger:
                     route.verify(ledger, route_role, target)
+        except harness.HarnessError:
+            state, reason = "failed", "deployment_blocked"
+            raise
         except GuidanceHold:
             state, reason = "failed", "guidance_blocked"
             raise

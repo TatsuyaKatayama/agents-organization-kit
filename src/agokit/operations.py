@@ -9,6 +9,16 @@ from .execution import OnHold
 from .ledger import connect, now
 
 
+def check_construction(db, owner=None):
+    active = None
+    if db.db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='construction'"
+    ).fetchone():
+        active = db.db.execute("SELECT owner FROM construction").fetchone()
+    if (active[0] if active else None) != owner:
+        raise OnHold("構築中または構築記録が失効しました")
+
+
 class OperationService:
     def __init__(self, ledger):
         self.ledger = ledger
@@ -220,9 +230,7 @@ class OperationService:
 
     def _command(self, action, generation, command_id):
         if action == "start":
-            from .bootstrap import guard
-
-            guard(self.ledger)
+            check_construction(self.ledger)
         row = self.row()
         if not row:
             raise OnHold("単発運用の組織です。受付管理には setup での適用が必要です。")

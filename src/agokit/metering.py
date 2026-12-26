@@ -2,7 +2,6 @@
 
 import asyncio
 from contextlib import suppress
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
 
 from acp.schema import TextContentBlock
 
@@ -76,45 +75,9 @@ class Meter:
             chunks.append(text)
 
     def metadata(self, meta, usage):
-        if not isinstance(meta, dict) or self.closed:
-            return
-        # KAS session_usage.credits is cumulative, including restored turns.
-        if meta.get("kind") == "turn_completion":
-            summaries = meta.get("promptTurnSummaries")
-            for entry in summaries if isinstance(summaries, list) else []:
-                if not isinstance(entry, dict) or entry.get("unit") != "credit":
-                    continue
-                try:
-                    raw = Decimal(str(entry["usage"]))
-                    if not raw.is_finite() or raw < 0:
-                        raise ValueError("不正な利用実績です。")
-                    value = raw.quantize(Decimal("0.000000000001"), rounding=ROUND_CEILING)
-                    amount(value)
-                except (KeyError, ValueError, InvalidOperation):
-                    self.conflict = True
-                else:
-                    self.conflict |= self.credit is not None and self.credit != value
-                    self.credit = value
-            if self.conflict:
-                usage.pop("credits", None)
-            elif self.credit is not None:
-                usage["credits"] = str(self.credit)
-        data = meta.get("breakdown")
-        if isinstance(data, dict):
-            usage["context_breakdown"] = {
-                k: data[k]["tokens"]
-                for k in (
-                    "tools",
-                    "contextFiles",
-                    "memory",
-                    "kiroResponses",
-                    "yourPrompts",
-                    "sessionFiles",
-                )
-                if isinstance(data.get(k), dict)
-                and type(data[k].get("tokens")) is int
-                and data[k]["tokens"] >= 0
-            }
+        from .harness import kiro_metadata
+
+        kiro_metadata(self, meta, usage)
 
     def begin(self, ledger, deployment, event, project, text):
         settings = profile(ledger, deployment)

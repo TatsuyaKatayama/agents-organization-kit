@@ -17,6 +17,7 @@ from .deployment import Deployment
 from .execution import OnHold
 from .intake import claim_file
 from .ledger import connect, now, read_only
+from .operations import check_construction as guard
 from .planning import fingerprint
 from .setup import SetupService, _check_idle, _plan
 
@@ -24,15 +25,6 @@ from .setup import SetupService, _check_idle, _plan
 def require(ok, reason):
     if not ok:
         raise OnHold(reason)
-
-
-def guard(db, owner=None):
-    active = None
-    if db.db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='construction'"
-    ).fetchone():
-        active = db.db.execute("SELECT owner FROM construction").fetchone()
-    require((active[0] if active else None) == owner, "構築中または構築記録が失効しました")
 
 
 def ssh(profile, script, digest, timeout=600):
@@ -159,7 +151,15 @@ class Bootstrap:
                 )
             return self.org, token
 
-        return asyncio.run(probes.probe(target, "prompt", mark, setup_text=message))
+        return asyncio.run(
+            probes.probe(
+                target,
+                "prompt",
+                mark,
+                setup_text=message,
+                **({"asset_path": self.staged[target.name]} if target.native else {}),
+            )
+        )
 
     def change(self, target, item, agent, *, receipt=None):
         self.current()

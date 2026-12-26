@@ -12,7 +12,8 @@ from uuid import uuid4
 from acp import PROTOCOL_VERSION, spawn_agent_process
 
 from . import hosts, models, wsl
-from .dispatch import ActivityClient, codex_notifications
+from .dispatch import ActivityClient
+from .harness import codex_notifications, launch_at, new_session
 from .metering import bounded_prompt
 from .planning import fingerprint
 
@@ -73,11 +74,16 @@ def launch_test(target, folder):
     return argv, str(folder)
 
 
-async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None):
+async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None, asset_path=None):
     client = ProbeClient(None, None, None)
     with TemporaryDirectory(prefix="agokit-test-") as directory, codex_notifications():
         cwd = Path(directory).resolve()
-        argv, remote = await asyncio.to_thread(launch_test, target, cwd)
+        if asset_path and target.native:
+            argv, remote = await asyncio.to_thread(launch_at, target, asset_path), asset_path
+            if not target.remote and not wsl.distribution(target.command):
+                cwd = Path(remote)
+        else:
+            argv, remote = await asyncio.to_thread(launch_test, target, cwd)
         async with (
             asyncio.timeout(600 if setup_text else 60),
             spawn_agent_process(
@@ -92,7 +98,9 @@ async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None):
             info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
             if info.protocol_version != PROTOCOL_VERSION:
                 raise ValueError("ACP バージョン不一致")
-            session = await conn.new_session(cwd=remote, mcp_servers=[])
+            session = await new_session(
+                conn, remote, target, native=target.native if asset_path else None
+            )
             client.external_id = session.session_id
             result = await models.select(
                 conn, info, session, client, target, listing=mode == "models", requested=requested
