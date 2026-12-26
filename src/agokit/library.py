@@ -88,7 +88,15 @@ class Step:
         lib = self.library
         fn = lib.operations.get(op)
         require(fn, f"{op} の実行先がありません")
-        old = lib.store.reserve(self.key, step, op, params)
+        try:
+            old = lib.store.reserve(self.key, step, op, params)
+        except Unknown:
+            if op not in lib.interrupted_acp:
+                raise
+            # reserve already verified the original input fingerprint.
+            lib.store.log_interruption(self.key, step)
+            params = {**params, "_interrupted": True}
+            old = None
         if old is not None:
             return old
         try:
@@ -171,6 +179,8 @@ class WorkflowLibrary:
         self.operations = dict(operations)
         self.store = RunStore(directory)
         self.clock = clock
+        self.interrupted_acp = frozenset()
+        self.dispatch_error = None
 
     def check(self, actor, op, data):
         require(

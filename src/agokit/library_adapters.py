@@ -1,6 +1,7 @@
 """Trusted operation bindings for the reusable workflow library."""
 
 import asyncio
+import json
 from datetime import datetime
 
 from .budgets import BudgetManager, amount, now
@@ -10,22 +11,94 @@ from .library import WorkflowLibrary, digest, require
 from .mediation import Denied
 from .mediation import require as permission
 
+RESUME_PROMPT = (
+    "中断しました。外部操作の状況を確認し、完了分を繰り返さず、未完了分だけ実行してください。"
+    "確認できない場合は実行せず状況を報告してください。元の依頼を以下に示します。\n"
+)
 
-def for_context(context, *, authorize, operations, check):
-    async def consult(params, key):
-        try:
-            result = await context.consult(params["role"], params["question"], check=check)
-        except (Denied, OnHold) as exc:
-            raise RuntimeError("相談先の実行状態を確認してください") from exc
-        return {k: result[k] for k in ("job", "response", "state")}
 
+def for_context(context, *, authorize, operations, check, transport=None, inputs=None):
+    """All built-in ACP leaves use the same journal and dispatch path."""
+
+    def adapter(op):
+        async def send(p, key):
+            interrupted = p.pop("_interrupted", False)
+            relation = "delegate" if op == "issue" else "consult"
+            if op == "consult":
+                role, prompt = p["role"], p["question"]
+            elif op == "issue":
+                role, prompt = p["recipient"], p["instruction"]
+            else:
+                role = p.get("role") or (inputs or {}).get("recorder") or p["organizer"]
+                hint = {
+                    "review": '審査。JSON {"checks":{"条件名":"pass/fail/unknown"}} のみ',
+                    "opinion": "意見を述べてください",
+                    "proposal": "全員の意見を踏まえ統合案を提案してください",
+                    "chair": '議長判断。JSON {"conclusion":"結論","reason":"理由"} のみ',
+                    "minutes": "議事録を作成してください",
+                }[op]
+                prompt = hint + "\n" + json.dumps(p, ensure_ascii=False)
+            if not isinstance(prompt, str):
+                prompt = json.dumps(prompt, ensure_ascii=False)
+            try:
+                reply = await context._ask(
+                    role,
+                    (RESUME_PROMPT if interrupted else "") + prompt,
+                    relation=relation,
+                    check=check,
+                    **(transport or {}),
+                )
+            except Exception as exc:
+                lib.dispatch_error = exc
+                raise RuntimeError("ACPの状況を確認してください") from exc
+            if op == "consult":
+                if reply.get("management") is not None:
+                    from dataclasses import asdict
+
+                    reply = {**reply, "management": asdict(reply["management"])}
+                return reply
+            if reply["state"] != "approval":
+                raise RuntimeError("担当者の応答を確認できません")
+            if op == "issue":
+                return {
+                    "ref": key,
+                    "report": {
+                        **reply,
+                        "actor": role,
+                        "instruction": key,
+                        "ref": str(reply["job"]),
+                    },
+                }
+            if op in ("review", "chair"):
+                try:
+                    value = json.loads(reply["response"])
+                    if isinstance(value, dict):
+                        return value
+                except ValueError:
+                    pass
+                return {"error": "format", "job": reply["job"]}
+            return {"text": reply["response"], "ref": str(reply["job"])}
+
+        return send
+
+    builtins = {
+        op: adapter(op)
+        for op in ("consult", "issue", "review", "opinion", "proposal", "chair", "minutes")
+    }
     directory = context.org.base / ".agokit" / "library" / digest(context.project)
-    return WorkflowLibrary(
+    if directory.with_name(directory.name[:32]).exists() or (
+        not directory.exists() and len(str(directory)) > 170
+    ):
+        directory = directory.with_name(directory.name[:32])
+    lib = WorkflowLibrary(
         directory,
         actor=context.execution.executor_id,
         authorize=authorize,
-        operations={**operations, "consult": consult},
+        operations={**builtins, **operations, "consult": builtins["consult"]},
     )
+    if context.interrupted:
+        lib.interrupted_acp = {op for op, fn in builtins.items() if lib.operations[op] is fn}
+    return lib
 
 
 def bootstrap_operation(service, approved):

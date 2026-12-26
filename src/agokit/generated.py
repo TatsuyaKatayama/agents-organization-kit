@@ -118,7 +118,7 @@ class GeneratedContext:
 
         key = f"limit:{index}:{self.sequence}"
         if not checkpoints.recall(self.ctx, key):
-            checkpoints.park(self.ctx, {"kind": "limit", "key": key})
+            checkpoints.park(self.ctx, {"kind": "limit", "key": key, "requires_release": True})
 
     async def consult(self, step, role, text):
         return await self._send(step, role, text, False)
@@ -190,12 +190,14 @@ class GeneratedContext:
             if child:
                 if not old or tuple(old[:4]) != identity:
                     raise ValueError("子の再開条件不一致")
-            elif old:
+            elif old and not (getattr(ctx, "interrupted", False) and tuple(old[:4]) == identity):
                 raise ValueError("送信結果不明または再開条件不一致。照合してください")
             if not old:
                 db.execute(
                     "INSERT INTO generated_steps VALUES(?,?,?,?,?,?,?,NULL)", (*key, *identity)
                 )
+        if hasattr(ctx, "cursor"):
+            ctx.cursor["operation"] = self.sequence - 1
         reply = (
             await ctx.run(step, payload, role=role, resume=child)
             if delegate
