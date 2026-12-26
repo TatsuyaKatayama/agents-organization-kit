@@ -5,6 +5,8 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 
 # 案件の記録手順
 
+手順作成は組織設計担当の agokit-workflows に委ねる。秘書が調べる場合も `workflow parts 目的` で候補を絞る。
+
 ## 業務の開始と終了
 
 `agokit --json status` で組織を確認する。受付世代 `generation` がない組織では従来の単発運用を続ける。
