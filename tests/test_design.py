@@ -16,6 +16,13 @@ class DesignTest(OrganizationCase):
     def test_knowledge(self):
         rows = catalog()
         self.assertEqual(len(rows), 15)
+        full = self.run_cli("design", "knowledge")["items"]
+        index = self.run_cli("design", "knowledge", "--index")["items"]
+        self.assertEqual(full, list(rows.values()))
+        self.assertEqual(index, [{"id": r["id"], "name": r["name"]} for r in full])
+        self.assertEqual(
+            self.run_cli("design", "knowledge", "mint-07", "--index")["items"], [index[6]]
+        )
         for code, item in rows.items():
             self.assertTrue(set(item["related"]) <= rows.keys())
             self.assertIn("2001" if code == "COORD-06" else "1983", item["source"])

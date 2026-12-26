@@ -1,0 +1,194 @@
+{
+  "MINT-01": {
+    "id": "MINT-01",
+    "edition": "1",
+    "name": "職務専門化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.2",
+    "summary": "職務の幅と仕事を制御する裁量を区別する",
+    "question": "兼務させる仕事と本人に任せる判断は何か",
+    "example": "業務分析から作成と検証の担当を分ける",
+    "related": [
+      "MINT-03",
+      "MINT-09"
+    ]
+  },
+  "MINT-02": {
+    "id": "MINT-02",
+    "edition": "1",
+    "name": "行動の公式化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.2",
+    "summary": "職位、業務の流れ、規則を通じて行動を定める",
+    "question": "反復部分と例外時の裁量はどこか",
+    "example": "作成・検証・検収をqualityにまとめる",
+    "related": [
+      "COORD-03",
+      "MINT-07"
+    ]
+  },
+  "MINT-03": {
+    "id": "MINT-03",
+    "edition": "1",
+    "name": "訓練と教化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.2",
+    "summary": "知識や技能の習得と組織の規範の学習を扱う",
+    "question": "事前に必要な能力と共有価値は何か",
+    "example": "配置前の技能試験と事例の振り返りを分ける",
+    "related": [
+      "COORD-05",
+      "COORD-06"
+    ]
+  },
+  "MINT-04": {
+    "id": "MINT-04",
+    "edition": "1",
+    "name": "単位のグループ化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.3",
+    "summary": "組織単位を形成し共通の監督や資源を設ける",
+    "question": "専門別・成果別でどの依存が境界を越えるか",
+    "example": "解析と検証の部門編成を比較する",
+    "related": [
+      "MINT-05",
+      "MINT-07",
+      "COORD-02"
+    ]
+  },
+  "MINT-05": {
+    "id": "MINT-05",
+    "edition": "1",
+    "name": "単位の規模",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.3",
+    "summary": "一つの単位にまとめる職位の数を扱う",
+    "question": "監督の負荷と当事者間の調整量を許容できるか",
+    "example": "部門規模ごとの相談件数と手戻りを比較する",
+    "related": [
+      "MINT-04",
+      "COORD-01",
+      "COORD-02"
+    ]
+  },
+  "MINT-06": {
+    "id": "MINT-06",
+    "edition": "1",
+    "name": "計画・統制システム",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.4",
+    "summary": "達成すべき業績と具体的な行動を計画する",
+    "question": "どの成果を測定し何を事前に指定するか",
+    "example": "予算と実績を比較し受入基準を定める",
+    "related": [
+      "COORD-04",
+      "MINT-02"
+    ]
+  },
+  "MINT-07": {
+    "id": "MINT-07",
+    "edition": "1",
+    "name": "連絡調整手段",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.4",
+    "summary": "組織単位を横断する接触を促す仕組みを設ける",
+    "question": "境界を越える調整を誰が担うか",
+    "example": "相談・会議の参加者を指定する",
+    "related": [
+      "COORD-01",
+      "MINT-04"
+    ]
+  },
+  "MINT-08": {
+    "id": "MINT-08",
+    "edition": "1",
+    "name": "垂直的分権化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.5",
+    "summary": "指揮系統に沿った意思決定権の分散を扱う",
+    "question": "どの階層まで何を委譲するか",
+    "example": "決裁者と増額の委譲上限を定める",
+    "related": [
+      "MINT-09",
+      "COORD-02"
+    ]
+  },
+  "MINT-09": {
+    "id": "MINT-09",
+    "edition": "1",
+    "name": "水平的分権化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 Table 2-1, ch.5",
+    "summary": "管理者以外への意思決定力の分散を扱う",
+    "question": "専門家や実務担当者にどの判断を任せるか",
+    "example": "助言・議長判断・正式決裁を区別する",
+    "related": [
+      "MINT-08",
+      "MINT-03"
+    ]
+  },
+  "COORD-01": {
+    "id": "COORD-01",
+    "edition": "1",
+    "name": "相互調整",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 ch.1",
+    "summary": "当事者同士の非公式な意思疎通で調整する",
+    "question": "依存関係が変わり協議が必要か",
+    "example": "部門間調整でconsultやmeetingを使う",
+    "related": [
+      "MINT-07"
+    ]
+  },
+  "COORD-02": {
+    "id": "COORD-02",
+    "edition": "1",
+    "name": "直接監督",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 ch.1",
+    "summary": "一人が他者の仕事に責任を持ち指示し監督する",
+    "question": "指示者が進捗を確認できるか",
+    "example": "instructionとreportを結ぶ",
+    "related": [
+      "MINT-04",
+      "MINT-05"
+    ]
+  },
+  "COORD-03": {
+    "id": "COORD-03",
+    "edition": "1",
+    "name": "作業過程の標準化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 ch.1",
+    "summary": "作業内容をあらかじめ定める",
+    "question": "同じ順序や分岐を反復するか",
+    "example": "sequenceで工程を固定する",
+    "related": [
+      "MINT-02"
+    ]
+  },
+  "COORD-04": {
+    "id": "COORD-04",
+    "edition": "1",
+    "name": "成果の標準化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 ch.1",
+    "summary": "期待される結果を定める",
+    "question": "方法に裁量を残し結果を測れるか",
+    "example": "reviewとacceptanceで基準に照らす",
+    "related": [
+      "MINT-06"
+    ]
+  },
+  "COORD-05": {
+    "id": "COORD-05",
+    "edition": "1",
+    "name": "技能の標準化",
+    "source": "H. Mintzberg, Structure in Fives, Prentice-Hall 1983 ch.1",
+    "summary": "仕事に必要な訓練や技能をそろえる",
+    "question": "配置前に技能を確認できるか",
+    "example": "担当要件と能力試験を照合する",
+    "related": [
+      "MINT-03"
+    ]
+  },
+  "COORD-06": {
+    "id": "COORD-06",
+    "edition": "1",
+    "name": "規範の標準化",
+    "source": "H. Mintzberg & S. Glouberman, Health Care Management Review 26(1), 2001, p.73 Fig.1",
+    "summary": "社会化を通じて共通の価値を形成する",
+    "question": "共有する価値が状況判断を助けるか",
+    "example": "事例を振り返り行動原則を確認する",
+    "related": [
+      "MINT-03"
+    ]
+  }
+}

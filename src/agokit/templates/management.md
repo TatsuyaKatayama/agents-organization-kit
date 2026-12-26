@@ -29,95 +29,32 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 
 - `service library` の category が entry のものだけを候補とする。request_inputs と request_bindings、チームの requests、起案権、配置、消費予算を照合する。依頼者の代わりに秘書の権限で再実行しない。
 - 公開を許可した案件で `agokit --json ask 配置ID 依頼文 --project 案件 --procedure-team チーム` を使う。採用済み案件では ProjectRoute と procedure_bridge を併用する。担当が request_procedure を返したら management.value.id で受領を確認し、必要なときだけ request_result または管理者の service show で照会する。
-- 会議では主催、議長、審議者、議事担当、決裁者を確認する。全員二巡の途中で欠席が出たら保留する。議長判断を正式決裁として扱わない。変更前には対象版の承認証跡を確認する。
+- 会議は標準の meeting を使う。主催・議長・審議者・議事担当を requests.meeting.defaults に設定済みなら議題と必要な資料だけ渡す。決裁要否はチーム方針と決裁者指定を確認する。全員二巡の途中で欠席が出たら保留する。議長判断を正式決裁として扱わない。変更前には対象版の承認証跡を確認する。
 
 ## 担当者の追加と Python 手順の作成
 
-ユーザーがチーム作成を依頼したら目的、成果物、起案者、決裁者を整理する。
-`agokit agent list`、`agokit skill list`、`agokit runtime list` を確認し、既存の資産を優先する。
-以下は例。作成だけを依頼されたときは実行せず、生成したファイルの場所と内容を報告する。
+組織ルート配下で実行する。以下は agokit のサブコマンド。構造化出力は先頭に --json を付ける。引数の詳細は該当コマンドの --help で確認する。
 
-1. `agokit skill add review --instructions "根拠と判定を返す"` で共有手順を用意する。
-2. `agokit agent add checker --skill review --instructions "成果物を独立に検証する"` で登録する。
-3. `agokit runtime add local --command codex-acp` と `agokit deployment add checker-local --agent checker --runtime local` で配置する。
-4. `agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer` で編成する。
-5. `agokit workflow create inspect --team analysis --step reviewer` で手順を生成する。
-   複数の --step は順次実行する。既存手順の呼び出しは --step "@inspect" と指定する。
-   前の回答を次の担当に渡してよいか、作業範囲と情報共有の条件を確認する。
-6. `agokit workflow check inspect` で構文を検査し、Python の内容と配置を確認する。
-   分岐や固有の評価基準は生成された手順を編集して反映する。配布には packages/ への追記が必要。
+- 目的・成果物・起案者・決裁者を整理し、agent / skill / runtime / deployment / team / workflow の list で既存資産を探す。不足分だけ add する。
+- 作成だけの依頼では実行しない。既存の標準手順を優先し、不足時は `workflow create inspect --team analysis --step reviewer` で生成する。--step は順次実行、既存の子は --step "@inspect"。共有範囲と配置を確認し、分岐・評価基準を編集して workflow check で検査する。ファイルの場所と内容を報告し、配布時は packages/ に登録する。
 
-組織のルートまたはその配下で実行する。構造化出力には `agokit --json status` のように
-サブコマンドの前に `--json` を付ける。例の名前と番号は実際の値に置き換える。
+## 案件と手動ジョブ
 
-1. `agokit project list` で既存案件を探し、新規なら `agokit project create cfd-01` で作る。
-2. `agokit session list --project cfd-01` で作業文脈を確認する。新しい対話には
-   `agokit session open cfd-01` を実行し、返された ID とワークスペースを使う。
-3. `agokit job create "解析条件を整理する" --session 1` で依頼を登録する。
-   子ジョブは `--parent` で親 ID を指定する。引き継ぐ場合は `agokit job attach 1 --session 2` で関連付ける。
-4. 作業開始時に `agokit job update 1 running --session 1` を実行する。
-   進捗は同じ状態に `--note` を添えて記録する。判断待ちは `approval`、失敗は `failed`、
-   中止は `cancelled`、状態が追えない場合は `unknown` とする。秘密情報は記録しない。
-5. 子ジョブと成果物を確認し、`agokit job update 1 completed --session 1 --artifact report.md`
-   で完了を記録する。成果物の参照先は案件のワークスペースを基準にする。
-6. `agokit job show 1` で履歴を確認する。対話の終了時には `agokit session close 1` で台帳を閉じる。
+project list で案件を探し、新規は project create。session list --project 案件 で文脈を確認し、session open 案件 のIDと作業場所を使う。秘密情報は依頼や記録に含めない。
 
-`session open` と `session close` は台帳のみを操作する。秘書のアプリや会話はそのまま残る。
-完了・失敗・中止した仕事の再試行は新規ジョブに記録する。
+- `job create "件名" --session 1`、子は --parent 親ID、引継ぎは job attach。進捗は `job update 1 running --session 1 --note "進捗"`。判断待ち approval、失敗 failed、中止 cancelled、不明 unknown。
+- job show で子と成果を照合し、completed に --artifact 案件内相対パス を添える。終了後の再試行は別ジョブ。session close は台帳だけを閉じる。
 
-## ACP 担当者への依頼
+## ACP 担当者への依頼と継続
 
-1. `agokit deployment list` と `agokit deployment show checker-local` で担当、起動コマンド、
-   共有スキルを確認する。ユーザーが信頼している実行基盤だけを使う。
-2. `agokit ask checker-local "条件を検証してください" --project cfd-01 --parent 1` のように依頼する。
-   親がない場合は `--parent` を省く。依頼文は台帳に残る。秘密情報は含めない。
-3. 応答本文はコマンドの出力で確認する。台帳には通知種別と終了理由が残る。
-   一回の依頼で ACP セッションは閉じる。承認待ちのジョブを秘書のセッションへ
-   `job attach` で関連付け、成果を確認してから `job update` で判定を記録する。
-4. 状態が unknown の場合は結果を確認するまで再実行しない。
-
-## セッション継続と利用量
-
-案件を確認して `agokit session list --project demo` の最新の内部 ID を使う。
-`agokit session resume 1 "続きの依頼"` で同じ外部セッションを復元する。
-復元できない場合に限り、共有してよい事実を要約して
-`agokit session resume 1 "次の依頼" --handoff "引き継ぎ要約"` で新しい文脈を開始する。
-この場合は以前の会話を復元したとは報告しない。利用量は `agokit --json usage --session 1` で
-取得し、報告のない費用やトークン数は不明と伝える。
+- deployment show で担当・共有スキルと実行基盤の信頼性を確認する。`ask 配置ID "依頼" --project 案件` に必要なら --parent 親ID を添える。応答は出力、通知種別と終了理由は台帳で確認。単発の承認待ちは job attach 後に成果を確認し job update で判定する。
+- session list の最新の内部IDで `session resume 1 "続き"`。復元不能時だけ --handoff に共有可能な要約を渡し、新しい文脈と伝える。usage --session 1 で利用量を確認し、未報告分は不明とする。
 
 ## チームとワークフロー
 
-`agokit team list` と `agokit workflow list` で候補を確認する。
-信頼済みの Python 手順を `agokit workflow run request "確認" --team demo --project demo --by reviewer`
-のように実行する。役割の指定はユーザーが認めた範囲に限る。担当者が起案した場合は
-`agokit job show 1` から子をたどり、決裁者が末端から順番に
-`agokit workflow decide 3 accept --by secretary --reason "提出条件を確認"` で採否を記録する。
-判断材料が足りなければ保留し、ユーザーに相談する。
-
-## 子手順を使う前の確認
-
-組織Pythonで `ctx.run` や `ctx.standard` を使うときは、分岐先を含む全候補を
-`workflows/<親名>.dependencies.yaml` に列挙し、親と一緒に配布する。
-例として `ctx.run("verify", task, role="reviewer")` と標準の待機を使う場合は次のように書く。
-
-```yaml
-children:
-  - {name: verify, role: reviewer}
-  - {name: wait, kind: standard}
-```
-
-`agokit workflow check <親名>` で孫まで調べる。警告があれば別名や補助関数も点検する。
-子なしのPythonは宣言不要。既存の親に宣言を追加した場合は再試験・再承認する。
-実行中に版が変わった場合は旧実行の送信・投入実績を照合するまで再依頼しない。
-
-## 相談と決裁
-
-起案前に `team show` で相談・作業委任・技能・成果物の条件を確認する。相談には Python の
-`ctx.consult`、別担当の工程には `ctx.run(..., role=...)` を使う。
-`job show` の decision_policy と votes で必要な票と投票履歴を確認する。
-一人が他の役割の判断を推測して投票しない。単独決裁は許された候補に限って
-`agokit workflow delegate 1 --by secretary --to reviewer --reason "現場判断に委ねる"`
-のように当該案件のジョブ単位で委譲できる。
+- team show で相談・委任・技能・成果物の条件を確認する。相談は ctx.consult、担当工程は ctx.run。信頼済み手順を許可された役割で `workflow run 手順 "依頼" --team チーム --project 案件 --by 役割` として実行する。
+- ctx.run と ctx.standard の全候補を分岐先も含め workflows/<親名>.dependencies.yaml の children に列挙して親と配布する。例は {name: verify, role: reviewer} と {name: wait, kind: standard}。子なしは宣言不要。workflow check で孫まで検査し、警告時は別名・補助関数も点検する。既存親への追加は再試験・再承認。実行中の版変更時は旧版の実績を照合するまで再送しない。
+- job show の decision_policy と votes を確認し、必要な決裁は末端から順に workflow decide で記録する。他者の票を推測しない。単独決裁の委譲は workflow delegate で許可された候補にジョブ単位で行う。根拠不足は保留してユーザーに相談する。
 
 ## スキルの更新
 
@@ -156,7 +93,7 @@ children:
 ## 設立前の組織設計
 
 1. 管理案件、利用枠、秘書のACP配置を確認する。既存組織は必要に応じて agokit design install で標準資産を追加する。専用の organization-reviewer を秘書と同じ runtime の別配置にし、接続を確認する。審査のために対象組織のチームを作る必要はない。
-2. skills/dacum-analysis/SKILL.md に従い原資料から抽出する。agokit design validate で不備を直し、確定した分析を design record で版別保存する。
-3. agokit design knowledge で設計9項目と調整6手段を調べ、出典と適用例を区別する。各案で選択理由、代替案、保留条件を残す。公開済みなら search_docs、search_capabilities、inspect_capability で既存の手順と利用条件を確認する。未公開の機能を実行できると推定しない。
+2. 設計担当が skills/dacum-analysis/SKILL.md に従い原資料から抽出する。agokit design validate で不備を直し、確定した分析を design record で版別保存する。
+3. 設計担当が agokit design knowledge --index で設計9項目と調整6手段を確認し、必要なIDだけ詳細を取得して、出典と適用例を区別する。各案で選択理由、代替案、保留条件を残す。公開済みなら search_docs、search_capabilities、inspect_capability で既存の手順と利用条件を確認する。未公開の機能を実行できると推定しない。
 4. 設計案を固定して agokit design review-organization に --designer、--expected-version、--expected-sha256 とともに渡す。指摘は秘書が回収し、改版と差分・影響を前回の依頼IDに結び付けて再審査する。不明時はジョブを照合し、無条件で再送しない。
 5. owner_pending になった版とハッシュ、審査根拠をオーナーに提示する。承認証跡を照合してから配置する。設計変更時は再審査する。
