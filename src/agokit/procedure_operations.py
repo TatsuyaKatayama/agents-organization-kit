@@ -8,51 +8,8 @@ from .ledger import connect, read_only
 from .library import field, require
 from .library_adapters import budget_operations
 from .procedures import CUSTOM
-from .run_store import digest, encode
+from .run_store import encode
 from .workflows import run_workflow
-
-
-async def gated_meeting(ctx):
-    d = ctx.data
-    opened = await ctx.effect("open", "meeting_gate", data=d)
-
-    async def act(step, role):
-        return await ctx.effect(
-            step + ":" + role, "meeting_turn", gate=opened, stage=step, role=role
-        )
-
-    for stage in ("opinions", "proposals"):
-        for role in d["members"]:
-            await act(stage, role)
-    for stage, key in (
-        ("chair_decision", "chair"),
-        ("minutes", "recorder"),
-        ("select", "organizer"),
-    ):
-        await act(stage, d[key])
-    record = await ctx.effect("finish", "meeting_finish", gate=opened)
-    result = {
-        "record": record,
-        "minutes": {"ref": digest(record), "text": record["minutes"]},
-        "branch": "report",
-    }
-    if record["choice"] != "report":
-        return {**result, "branch": record["choice"]}
-    if d.get("decision_maker"):
-        decision = await ctx.child(
-            "decision",
-            "approval",
-            {
-                "target": encode(
-                    {"topic": d["topic"], "minutes": record["minutes"], "action": record["choice"]}
-                ),
-                "sha256": digest(record),
-                "approver": d["decision_maker"],
-            },
-            "1",
-        )
-        return {**result, **decision}
-    return result
 
 
 def build(org, project, team, subject, name, data, options, authorize, workflow, workflow_status):
@@ -73,7 +30,7 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
             if selected:
                 selected.resolve(db, who, team.members[who])
 
-    async def request(who, operation, params, key, format_hint="回答本文のみ"):
+    async def request(who, operation, params, key, format_hint="回答本文のみ", *, prompt_data=None):
         require(
             who in subject["targets"] and who in subject["routes"].get(operation, ()), "revoked"
         )
@@ -81,7 +38,13 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         with read_only(org) as db:
             args = route_args(who)
             route = ProjectRoute.current(db, project, args.get("task_id"), options.get("check"))
-        prompt = encode({"operation": operation, "data": params, "response": format_hint})
+        prompt = encode(
+            {
+                "operation": operation,
+                "data": params if prompt_data is None else prompt_data,
+                "response": format_hint,
+            }
+        )
         try:
             reply = await dispatch.ask(
                 org,
@@ -191,10 +154,24 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         hint = {
             "chair_decision": 'JSON {"conclusion":"結論","reason":"理由"}',
             "select": "report, revise, escalate の1語",
-            "proposals": "全意見を踏まえた統合案。賛否だけは不可",
+            "proposals": "全意見を踏まえ、統合案と根拠を簡潔に。意見の再掲・賛否だけは不可",
             "minutes": "議事録本文",
-        }.get(stage, "独立した意見")
-        reply = await request(who, stage, view, key, hint)
+        }.get(stage, "独立した意見と根拠を簡潔に")
+        # The gate retains event IDs, available actions and expiry for validation.
+        fields = (
+            "topic",
+            "materials",
+            "required",
+            "handoff",
+            "opinions",
+            "proposals",
+            "judgment",
+            "minutes",
+        )
+        data = {k: view[k] for k in fields if view.get(k)}
+        if stage == "select":
+            data["options"] = view["options"]
+        reply = await request(who, stage, view, key, hint, prompt_data=data)
         body = reply["response"]
         choice = body if stage == "select" else ""
         try:

@@ -432,11 +432,53 @@ async def consult(ctx):
     }
 
 
+async def gated_meeting(ctx):
+    """Two rounds for every member, then chair, recorder, organizer and optional approval."""
+    d = ctx.data
+    opened = await ctx.effect("open", "meeting_gate", data=d)
+
+    async def act(step, role):
+        return await ctx.effect(
+            step + ":" + role, "meeting_turn", gate=opened, stage=step, role=role
+        )
+
+    for stage in ("opinions", "proposals"):
+        for role in d["members"]:
+            await act(stage, role)
+    for stage, key in (
+        ("chair_decision", "chair"),
+        ("minutes", "recorder"),
+        ("select", "organizer"),
+    ):
+        await act(stage, d[key])
+    record = await ctx.effect("finish", "meeting_finish", gate=opened)
+    result = {
+        "record": record,
+        "minutes": {"ref": digest(record), "text": record["minutes"]},
+        "branch": "report",
+    }
+    if record["choice"] != "report":
+        return {**result, "branch": record["choice"]}
+    if d.get("decision_maker"):
+        decision = await ctx.child(
+            "decision",
+            "approval",
+            {
+                "target": encode(
+                    {"topic": d["topic"], "minutes": record["minutes"], "action": record["choice"]}
+                ),
+                "sha256": digest(record),
+                "approver": d["decision_maker"],
+            },
+            "1",
+        )
+        return {**result, **decision}
+    return result
+
+
 async def meeting(ctx):
     d = ctx.data
     if "meeting_gate" in ctx.library.operations:
-        from .procedure_operations import gated_meeting
-
         return await gated_meeting(ctx)
     people = members(d, "members")
     chair = field(d, "chair")
