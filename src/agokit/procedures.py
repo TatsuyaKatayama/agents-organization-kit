@@ -156,7 +156,9 @@ def resolve(org, team, name, role, inputs):
     if name == "meeting":
         people = members(d, "members")
         roles = [field(d, k) for k in ("organizer", "chair", "recorder")]
-        if rule.get("approval_required") or "decision_maker" in d:
+        required = rule.get("approval_required", False)
+        require(type(required) is bool, "invalid_approval_policy")
+        if required or "decision_maker" in d:
             d.setdefault("decision_maker", team.approver)
             decision(d["decision_maker"])
             require(

@@ -9,7 +9,7 @@ import yaml
 from test_cli import OrganizationCase
 
 from agokit.configuration import snapshot
-from agokit.execution import ExecutionContext
+from agokit.execution import ExecutionContext, OnHold
 from agokit.ledger import connect
 from agokit.operations import OperationService
 from agokit.organization import Organization
@@ -148,9 +148,29 @@ def bindings(org, project):
         )
         for _, _, params in self.calls[2:4]:
             self.assertEqual(set(params["opinions"]), {"alpha", "beta"})
+        self.assertEqual(self.calls[0][2], {"topic": "test"})
+        self.assertEqual(set(self.calls[4][2]), {"topic", "opinions", "proposals"})
+        self.assertEqual(set(self.calls[4][2]["proposals"]), {"alpha", "beta"})
+        self.assertIn("judgment", self.calls[5][2])
+        self.assertEqual(set(self.calls[6][2]), {"topic", "options", "minutes"})
         self.assertEqual(self.calls[-1][0], "boss")
         with connect(self.org) as db:
             self.assertEqual(db.db.execute("SELECT count(*) FROM approvals").fetchone()[0], 1)
+
+    def test_meeting_policy(self):
+        from agokit.procedures import resolve, routes
+
+        rule = self.team.requests["meeting"]
+        rule["approval_required"] = False
+        data = resolve(self.org, self.team, "meeting", "caller", {"topic": "test"})
+        self.assertNotIn("decision", routes("meeting", data))
+        explicit = resolve(
+            self.org, self.team, "meeting", "caller", {"topic": "test", "decision_maker": "boss"}
+        )
+        self.assertEqual(routes("meeting", explicit)["decision"], ["boss"])
+        rule["approval_required"] = "false"
+        with self.assertRaisesRegex(OnHold, "invalid_approval_policy"):
+            resolve(self.org, self.team, "meeting", "caller", {"topic": "test"})
 
     def test_access(self):
         key = self.submit("consult", {"role": "alpha", "question": "why"})

@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from . import work_analysis
-from .knowledge import catalog, reading
+from .knowledge import catalog, describe
 from .organization import Organization
 from .organization_review import review_organization
 
@@ -29,7 +29,9 @@ def register(commands):
         return p
 
     sub("install")
-    sub("knowledge").add_argument("query", nargs="?", default="")
+    guide = sub("knowledge")
+    guide.add_argument("query", nargs="?", default="")
+    guide.add_argument("--index", action="store_true", help="概念IDと名称だけを表示")
     for name in ("validate", "record"):
         sub(name).add_argument("document", type=Path)
     p = sub("review-organization")
@@ -53,11 +55,14 @@ def execute(org, operation, **args):
         return install(org)
     if operation == "knowledge":
         query = args["query"].casefold()
-        if query.upper() in catalog():
-            return {"items": [catalog()[query.upper()]]}
-        return {
-            "items": [row for code, row in catalog().items() if query in reading(code).casefold()]
-        }
+        rows = catalog()
+        if query.upper() in rows:
+            items = [rows[query.upper()]]
+        else:
+            items = [r for r in rows.values() if not query or query in describe(r).casefold()]
+        if args.get("index"):
+            items = [{"id": r["id"], "name": r["name"]} for r in items]
+        return {"items": items}
     data = json.loads(args.pop("document").read_text(encoding="utf-8-sig"))
     if operation == "validate":
         errors = work_analysis.validate_work_analysis(data)
