@@ -4,39 +4,12 @@ import ast
 import asyncio
 import inspect
 
+from .dialogue import PURPOSES
 from .library import overrides
 from .organization import Organization
 from .service_runtime import CONTRACTS
 from .workflows import Context, Team, workflow_path
 
-PURPOSES = {
-    "sequence": "順次実行",
-    "distribute": "並列分担",
-    "approval": "決裁 承認",
-    "acceptance": "検収",
-    "handoff": "引き渡し",
-    "consult": "相談 質問",
-    "meeting": "会議 意見集約 議事録",
-    "instruction": "指示 作業依頼",
-    "report": "報告",
-    "review": "監査 審査 レビュー",
-    "quality": "作成と審査を一巡",
-    "wait": "進捗 待機",
-    "recover": "照合 復旧",
-    "budget": "予算見通し",
-    "adjustment": "配分変更",
-    "funded": "予約と精算",
-    "machine": "マシン構築",
-    "deploy": "並列配置 配布",
-    "bootstrap": "初期セットアップ",
-    "retrospective": "振り返り",
-    "change": "変更適用",
-    "improve": "改善",
-    "external_job": "長時間ジョブ",
-    "prepare_monitor": "監視準備",
-    "user_workflow": "子ワークフロー",
-    "review-organization": "組織設計レビュー",
-}
 EXAMPLES = {
     "consult": ('ctx.consult("peer", task)', "job state response"),
     "instruction": ('ctx.instruct("author", task)', "job state response ref"),

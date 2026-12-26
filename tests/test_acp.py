@@ -94,6 +94,9 @@ class AcpTest(OrganizationCase):
     def test_failed_handshake(self):
         self.change_runtime([sys.executable, "-c", "raise SystemExit(2)"])
         self.ask(True, "--timeout", "5")
+        (entry,) = self.run_cli("session", "history", "--project", "test", "--body")
+        self.assertEqual(entry["kind"], "not_sent")
+        self.assertNotIn("body", entry)
         self.assertEqual(self.run_cli("job", "list")[-1]["state"], "failed")
         self.assertEqual(self.run_cli("status")["open_sessions"], 1)
 

@@ -268,8 +268,10 @@ async def execute(org, row):
         task = field(data, "task")
         if "event" in data:
             task = encode({"task": task, "event": data["event"]})
-        return await dispatch.ask(
-            org, name, project, task, command_id=digest(["service", project, key])
+        from .dialogue import ask
+
+        return await ask(
+            org, name, project, task, run=key, command_id=digest(["service", project, key])
         )
     if name == "review-organization":
         require(authorize(org.secretary, "organization_review", spec), "審査権限不足")
@@ -299,7 +301,12 @@ async def execute(org, row):
         coordination.allow(group, "consult", initiator, role)
         try:
             reply = await dispatch.ask(
-                org, group.members[role], project, field(params, "question"), command_id=opid
+                org,
+                group.members[role],
+                project,
+                field(params, "question"),
+                command_id=opid,
+                route_role=role,
             )
         except Exception as exc:
             raise RuntimeError("相談の送信を照合してください") from exc
@@ -334,7 +341,12 @@ async def execute(org, row):
             org, project, group, subject, name, data, options, authorize, workflow, workflow_status
         )
     lib = WorkflowLibrary(
-        directory, org=org, actor=actor_id, authorize=authorize, operations=operations
+        directory,
+        org=org,
+        journal=(org, project),
+        actor=actor_id,
+        authorize=authorize,
+        operations=operations,
     )
     if row["cancel"]:
         if name in ("wait", "external_job") and "stop" not in operations:

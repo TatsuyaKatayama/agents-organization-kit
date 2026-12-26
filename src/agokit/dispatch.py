@@ -15,7 +15,7 @@ from acp.schema import (
     UsageUpdate,
 )
 
-from . import harness, models, progress, usage, wsl
+from . import conversation, harness, models, progress, usage, wsl
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -31,6 +31,9 @@ class ActivityClient:
         self.external_id = None
         self.meter = Meter()
         self.chunks = []
+        self.business_task = None
+        self.attempted = False
+        self.restricted = False
         self.deadline = None
         self.previous = None
         self.last_sample = monotonic()
@@ -173,6 +176,16 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             if client.deadline and datetime.now(UTC) >= client.deadline:
                 raise TimeoutError
             ledger.bind_acp(client.session, client.external_id)
+            conversation.turn(
+                ledger,
+                project,
+                client.session,
+                "request",
+                client.business_task,
+                restricted=client.restricted,
+                role=client.route_role,
+            )
+        client.attempted = True
         result = await bounded_prompt(client, conn, prompt, client.org, event)
         if client.usage["model"].get("mismatch"):
             client.chunks.clear()
@@ -230,6 +243,7 @@ async def ask(
         target = Deployment.load(org, deployment)
         require_environment(org, target)
         workspace = org.workspace(project)
+        business_task = task
         with connect(org) as ledger:
             from .designs import require_route
 
@@ -266,6 +280,8 @@ async def ask(
             now = datetime.now(UTC)
             timeout = progress.effective_timeout(timeout, parent_deadline, now)
         client = ActivityClient(org, session, job)
+        client.business_task = business_task
+        client.restricted = bool(bridge and bridge.policy is not None)
         client.check = check
         client.route = route
         client.route_role = route_role
@@ -332,6 +348,17 @@ async def ask(
             with connect(org) as ledger:
                 usage.save(ledger, session, client.mode, client.usage)
                 row = ledger.end_acp(job, session, reason, state)
+                conversation.turn(
+                    ledger,
+                    project,
+                    session,
+                    "response" if client.attempted else "not_sent",
+                    "".join(client.chunks) if reason == "end_turn" else None,
+                    restricted=client.restricted,
+                    role=route_role,
+                    state=row["state"],
+                    reason=reason,
+                )
         return {
             "job": job,
             "session": session,

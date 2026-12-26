@@ -94,6 +94,7 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
         directory,
         actor=context.execution.executor_id,
         org=context.org,
+        journal=(context.org, context.project),
         authorize=authorize,
         operations={**builtins, **operations, "consult": builtins["consult"]},
     )

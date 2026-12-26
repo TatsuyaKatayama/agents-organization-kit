@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from . import conversation, dialogue
 from .execution import OnHold
 from .mediation import Denied
 from .run_store import FINAL, RunStore, Unknown, digest, encode
@@ -101,7 +102,8 @@ class Step:
         if old is not None:
             return old
         try:
-            result = await fn(params, digest([self.key, step]))
+            with dialogue.stage(step, op):
+                result = await fn(params, digest([self.key, step]))
             if not isinstance(result, dict):
                 raise TypeError("操作結果がありません")
             if result.get("status") == "unknown" or (
@@ -215,7 +217,9 @@ class WorkflowLibrary:
         operations: dict[str, Operation],
         clock=time.time,
         org=None,
+        journal=None,
     ):
+        self.journal = journal
         self.org = org
         self.sources = overrides(org)
         self.release = library_version(self.sources)
@@ -265,6 +269,33 @@ class WorkflowLibrary:
             return {"state": "held", "reason": str(exc)}
         if old is not None:
             return old
+        with conversation.context(
+            source_type="user" if name in self.sources else "builtin",
+            run=key,
+            parent_run=parent,
+            workflow=name,
+            actor=self.actor,
+            description=dialogue.PURPOSES[name],
+            step=None,
+            operation=None,
+            stage=None,
+        ):
+            conversation.workflow(self.journal, "start")
+            try:
+                result = await self._perform(key, name, inputs)
+            except (Exception, asyncio.CancelledError):
+                conversation.workflow(self.journal, "finish", state="unknown")
+                raise
+            branch = result.get("branch")
+            conversation.workflow(
+                self.journal,
+                "finish",
+                state=result["state"],
+                branch=branch if isinstance(branch, str) else None,
+            )
+            return result
+
+    async def _perform(self, key, name, inputs):
         ctx = Step(self, key, inputs)
         try:
             result = await implementation(name, self.sources)(ctx)
