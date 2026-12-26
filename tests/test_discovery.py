@@ -1,10 +1,11 @@
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import test_workflow_gate as fixtures
 
-from agokit.discovery import DiscoveryService
+from agokit.discovery import DiscoveryService, search_visible, snippet
 from agokit.execution import Access, ExecutionContext
 from agokit.publication import PROCEDURE, PublicationRegistry, install
 from agokit.registry import ToolRegistry
@@ -13,6 +14,25 @@ from agokit.workflows import run_workflow
 
 
 class DiscoveryTest(fixtures.OrganizationCase):
+    def test_excerpts_are_only_built_up_to_the_limit(self):
+        docs = {
+            str(i): {
+                "name": str(i),
+                "version": "1",
+                "kind": "doc",
+                "category": "docs",
+                "purpose": "help",
+                "aliases": [],
+                "excerpt": "help",
+            }
+            for i in range(100)
+        }
+        with patch("agokit.discovery.snippet", wraps=snippet) as render:
+            result = search_visible(docs, "help", True)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["items"]), 5)
+        self.assertLessEqual(render.call_count, 6)
+
     def setUp(self):
         super().setUp()
         self.run_cli("project", "create", "test")
