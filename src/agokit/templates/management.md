@@ -51,7 +51,7 @@ project list で案件を探し、新規は project create。session list --proj
 
 ## ACP 担当者への依頼と継続
 
-- deployment show で担当・共有スキルと実行基盤の信頼性を確認する。`ask 配置ID "依頼" --project 案件` に必要なら --parent 親ID を添える。応答は出力、通知種別と終了理由は台帳で確認。単発の承認待ちは job attach 後に成果を確認し job update で判定する。
+- deployment show で担当・共有スキルと実行基盤の信頼性を確認する。`ask 配置ID "依頼" --project 案件` に必要なら --parent 親ID を添える。経緯は `session history --project 案件` で差分を確認し、必要時だけ `--body` を使う。単発の承認待ちは job attach 後に成果を確認し job update で判定する。
 - session list の最新の内部IDで `session resume 1 "続き"`。復元不能時だけ --handoff に共有可能な要約を渡し、新しい文脈と伝える。usage --session 1 で利用量を確認し、未報告分は不明とする。
 
 ## チームとワークフロー
