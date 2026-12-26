@@ -140,9 +140,7 @@ def restore(db, job, identity, release):
             raise ValueError("担当者の訂正回答が必要です")
         value = event["corrected"]
     elif event["kind"] == "limit":
-        if not release.strip():
-            raise ValueError("上限解除の根拠が必要です")
-        value = release
+        value = release or True
     else:
         value = event.get("child", True)
     if event["kind"] == "child":
@@ -157,8 +155,6 @@ def restore(db, job, identity, release):
                 raise ValueError("子の判断待ちです")
         if nested["kind"] == "invalid_response" and not nested.get("corrected"):
             raise ValueError("子の訂正回答が必要です")
-        if nested["kind"] == "limit" and not release.strip():
-            raise ValueError("子の上限解除根拠が必要です")
     if event["kind"] != "child" or not json.loads(row["history"]).get(event["key"]):
         remember(db, job, event["key"], value)
     transition(

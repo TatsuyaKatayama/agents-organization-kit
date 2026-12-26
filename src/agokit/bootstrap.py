@@ -17,6 +17,7 @@ from .deployment import Deployment
 from .execution import OnHold
 from .intake import claim_file
 from .ledger import connect, now, read_only
+from .library import MACHINE_PHASES, machine_steps
 from .operations import check_construction as guard
 from .planning import fingerprint
 from .setup import SetupService, _check_idle, _plan
@@ -72,7 +73,6 @@ class Bootstrap:
         expires,
         workers=2,
         *,
-        recovery_policy=None,
         workspace_roles=None,
         policy_id=None,
         connections=None,
@@ -85,8 +85,6 @@ class Bootstrap:
         self.items = tuple(requirements)
         self.driver = driver
         self.connections = connections
-        self._recoverable = set()
-        self.recovery_policy = recovery_policy
         self.policy_id = policy_id
         self.workspace_roles = None if workspace_roles is None else dict(workspace_roles)
         if workspace_roles is not None:
@@ -95,7 +93,6 @@ class Bootstrap:
                 and all(v in ("read", "submit") for v in workspace_roles.values()),
                 "全配置の共有権限が必要です",
             )
-        require(not recovery_policy or policy_id, "復旧方針の版を確認してください")
         self.expires = expires
         self.workers = workers
         self.staged = {}
@@ -161,7 +158,7 @@ class Bootstrap:
             )
         )
 
-    def change(self, target, item, agent, *, receipt=None):
+    def change(self, target, item, agent):
         self.current()
         require(self.driver.checkpoint(self.owner, target, item) is True, "変更前記録が必要です")
         event = "build-" + uuid4().hex
@@ -184,8 +181,6 @@ class Bootstrap:
                     now(),
                 ),
             )
-        if receipt is not None:
-            receipt.update(session=event + "-acp", reservation=event, resources={"operations": 1})
         outcome = (
             ("ok" if self.agent(target, item, event + "-acp") else "hold")
             if agent
@@ -216,82 +211,6 @@ class Bootstrap:
         require(self.connections is not None, "接続ドライバーが必要です")
         return self.connections.cancel(machine, item, session, connection_id)
 
-    def delegate_recovery(self, target, item, *, locked=False):
-        require(
-            item in self._recoverable
-            and item.phase == "common"
-            and item in self.items
-            and target.name == item.deployment,
-            "復旧対象の不一致",
-        )
-        self._recoverable.remove(item)
-        started = now()
-        evidence = {
-            "deployment": target.name,
-            "item": item.name,
-            "version": item.version,
-            "sha256": item.sha256,
-            "procedure": item.procedure,
-            "machine": self.machines[item.deployment],
-            "lock": "acquired" if locked else "unconfirmed",
-            "session": None,
-            "resources": {},
-            "reason": "pending",
-            "contract": self.contract,
-            "project": self.project,
-            "owner": self.owner,
-            "inspector": "driver",
-            "online": False,
-            "result": "hold",
-        }
-        try:
-            evidence["inspection"] = self.driver.inspect(target, item)
-            evidence["checked"] = now()
-            require(evidence["inspection"] == "missing", "未導入の確認が必要です")
-            require(self.recovery_policy is not None, "復旧方針がありません")
-            grant = self.recovery_policy(target, item)
-            require(isinstance(grant, dict), "復旧の許可がありません")
-            evidence["grant"] = {
-                k: grant.get(k)
-                for k in (
-                    "deployment",
-                    "expires",
-                    "revoked",
-                    "procedure",
-                    "operation",
-                    "version",
-                    "evidence",
-                )
-            }
-            end = datetime.fromisoformat(grant.get("expires") or "")
-            require(
-                end.tzinfo is not None
-                and end > datetime.now(UTC)
-                and grant.get("deployment") == target.name
-                and grant.get("operation") == "install"
-                and grant.get("revoked") is False
-                and grant.get("version") == item.version
-                and grant.get("procedure") == item.procedure
-                and grant.get("evidence"),
-                "復旧権限の範囲外です",
-            )
-            evidence["online"] = asyncio.run(probes.probe(target, "connect", None)) is True
-            require(evidence["online"], "復旧担当の在席未確認")
-            self.current()
-            require(
-                self.recovery_policy(target, item) == evidence["grant"] and end > datetime.now(UTC),
-                "復旧許可が失効しました",
-            )
-            require(locked, "排他未確認")
-            evidence["result"] = self.change(target, item, True, receipt=evidence)
-            evidence["reason"] = evidence["result"]
-            return evidence["result"]
-        except (ValueError, TypeError, RuntimeError, OSError, KeyError) as exc:
-            evidence["reason"] = str(exc) if isinstance(exc, OnHold) else type(exc).__name__
-            raise OnHold("復旧担当・許可を確認してください") from exc
-        finally:
-            audit(self.org, "recovery", started, **evidence)
-
     def ensure(self, target, item):
         if item.phase != "common":
             return self._ensure(target, item)
@@ -316,7 +235,7 @@ class Bootstrap:
                         "INSERT INTO construction_events VALUES(?,?,?,?,?,?,?)",
                         (event, self.owner, machine, item.name, record, "hold", now()),
                     )
-                self._ensure(target, item, locked=True)
+                self._ensure(target, item)
                 self.current()
                 with connect(self.org) as db:
                     guard(db, self.owner)
@@ -337,19 +256,14 @@ class Bootstrap:
             )
             raise OnHold("共通導入の競合または入出力エラー") from exc
 
-    def _ensure(self, target, item, *, locked=False):
+    def _ensure(self, target, item):
         state = self.driver.inspect(target, item)
         if state == "ok":
             return
         require(state == "missing", "環境・権限・容量を確認してください")
         result = self.change(target, item, item.phase == "individual")
-        if result == "recoverable" and item.phase == "common":
-            state = self.driver.inspect(target, item)
-            if state == "ok":
-                return
-            require(state == "missing", "共通導入の状態が不明です")
-            self._recoverable.add(item)
-            result = self.delegate_recovery(target, item, locked=locked)
+        if result == "recoverable":
+            raise OnHold(f"{target.name}/{item.name} の導入失敗。環境を確認してください")
         require(
             result == "ok" and self.driver.inspect(target, item) == "ok", "導入の検収が必要です"
         )
@@ -357,43 +271,43 @@ class Bootstrap:
     def child(self, machine, through="individual"):
         self.current()
         names = [n for n, m in self.machines.items() if m == machine]
-        for name in names:
-            target = self.targets[name]
-            if target.remote:
-                require(
-                    self.driver.environment(target, diagnose(target.remote)) is True,
-                    "未対応環境です",
-                )
-            if through == "diagnose":
-                continue
-            for r in self.items:
-                if r.deployment == name and r.phase == "base":
-                    self.ensure(target, r)
+        # Test/apply are global barriers after all machines have finished.
+        for phase, role in machine_steps(
+            names, "individual" if through in ("test", "apply") else through
+        ):
             self.current()
-            if through == "base":
+            if phase in ("base", "common", "individual"):
+                for r in self.items:
+                    if (
+                        r.phase == phase
+                        and r.deployment in names
+                        and (role is None or role == r.deployment)
+                    ):
+                        self.ensure(self.targets[r.deployment], r)
                 continue
-            target = Deployment.load(self.version, name)
-            self.targets[name] = target
-            require(asyncio.run(probes.probe(target, "connect", None)), "構築用接続に失敗しました")
-            self.current()
-            if through == "connect":
-                continue
-            self.staged[name] = delivery._transfer(self.version, target, apply=True, stage=True)
-        if through in ("diagnose", "base", "connect", "definitions"):
-            return
-        for phase in ("common", "individual"):
-            for r in self.items:
-                if r.deployment in names and r.phase == phase:
-                    self.ensure(self.targets[r.deployment], r)
-
-            if through == phase:
-                return
+            for name in names:
+                target = self.targets[name]
+                if phase == "diagnose" and target.remote:
+                    require(
+                        self.driver.environment(target, diagnose(target.remote)) is True,
+                        "未対応環境です",
+                    )
+                elif phase == "connect":
+                    target = Deployment.load(self.version, name)
+                    self.targets[name] = target
+                    require(
+                        asyncio.run(probes.probe(target, "connect", None)),
+                        "構築用接続に失敗しました",
+                    )
+                elif phase == "definitions":
+                    self.staged[name] = delivery._transfer(
+                        self.version, target, apply=True, stage=True
+                    )
 
     def stage(self, approved, through, *, machine=None, finish=False):
         """Verify earlier stages again, only installing missing requirements."""
         require(
-            through
-            in ("diagnose", "base", "connect", "definitions", "common", "individual", "test"),
+            through in MACHINE_PHASES,
             "未知の段階",
         )
         require(

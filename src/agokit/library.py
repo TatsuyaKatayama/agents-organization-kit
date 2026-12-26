@@ -571,40 +571,32 @@ async def review(ctx):
 
 async def quality(ctx):
     d = ctx.data
-    previous = None
-    artifact = None
     author = field(d, "author")
     require(author != field(d, "reviewer") and author != field(d, "inspector"), "独立性が必要です")
-    for index in range(d.get("limit", 3)):
-        created = await ctx.effect(
-            f"create:{index}",
-            "create",
-            author=author,
-            task=d["task"],
-            previous=artifact,
-            feedback=previous,
+    created = await ctx.effect(
+        "create",
+        "create",
+        author=author,
+        task=d["task"],
+        previous=d.get("artifact"),
+        feedback=d.get("previous"),
+    )
+    artifact = {k: field(created, k) for k in ("target", "sha256")}
+    params = {
+        "artifact": artifact,
+        "author": author,
+        "reviewer": d["reviewer"],
+        "conditions": d["conditions"],
+    }
+    if "previous" in d:
+        params.update(
+            previous=d["previous"], diff=field(created, "diff"), impact=field(created, "impact")
         )
-        artifact = {k: field(created, k) for k in ("target", "sha256")}
-        params = {
-            "artifact": artifact,
-            "author": author,
-            "reviewer": d["reviewer"],
-            "conditions": d["conditions"],
-        }
-        if previous:
-            params.update(
-                previous=previous, diff=field(created, "diff"), impact=field(created, "impact")
-            )
-        result = await ctx.child(f"review:{index}", "review", params)
-        if result["state"] != "completed":
-            return result
-        if result["branch"] == "pass":
-            receipt = await ctx.child(
-                f"inspect:{index}", "acceptance", dict(**artifact, approver=d["inspector"])
-            )
-            return {**receipt, "artifact": artifact, "review": result["review"]}
-        previous = result["review"]
-    return {"state": "held", "reason": "修正回数の上限", "partial": artifact}
+    result = await ctx.child("review", "review", params)
+    if result["state"] != "completed" or result["branch"] != "pass":
+        return {**result, "artifact": artifact}
+    receipt = await ctx.child("inspect", "acceptance", dict(**artifact, approver=d["inspector"]))
+    return {**receipt, "artifact": artifact, "review": result["review"], "branch": "pass"}
 
 
 async def acceptance(ctx):
@@ -705,14 +697,27 @@ async def funded(ctx):
     return {**work, "reservation": reservation, "settlement": settlement}
 
 
+MACHINE_PHASES = ("diagnose", "base", "connect", "definitions", "common", "individual", "test")
+
+
+def machine_steps(agents, through="test"):
+    """The local installer and the standard workflow share the phase order."""
+    require(through in MACHINE_PHASES, "未知の段階")
+    for stage in MACHINE_PHASES:
+        for role in agents if stage == "individual" else (None,):
+            yield stage, role
+        if stage == through:
+            break
+
+
 async def machine(ctx):
     d = ctx.data
     machine = field(d, "machine")
     agents = members(d, "agents")
     stages = {}
 
-    async def perform(stage, role=None, **extra):
-        params = dict(machine=machine, plan=d["plan"], agents=agents, role=role, **extra)
+    async def perform(stage, role):
+        params = {"machine": machine, "plan": d["plan"], "agents": agents, "role": role}
         if role:
             ctx.check(stage, params, role)
         key = stage if not role else stage + ":" + role
@@ -722,17 +727,10 @@ async def machine(ctx):
             raise Unknown(key)
         return answer["status"] == "ok"
 
-    for stage in ("diagnose", "base", "connect", "definitions", "common"):
-        if not await perform(stage) and (
-            stage != "common"
-            or not stages[stage].get("recoverable")
-            or not await perform("repair", agents[0], failure=stages[stage])
-        ):
-            return {"state": "failed", "stages": stages}
-    for role in agents:
-        if not await perform("individual", role):
-            return {"state": "failed", "stages": stages}
-    return {"state": "completed" if await perform("test") else "failed", "stages": stages}
+    for stage, role in machine_steps(agents):
+        if not await perform(stage, role):
+            return {"state": "failed", "phase": stage, "stages": stages}
+    return {"state": "completed", "stages": stages}
 
 
 async def deploy(ctx):
