@@ -198,6 +198,7 @@ async def review_organization(
 
         lib = WorkflowLibrary(
             directory(org, project),
+            journal=(org, project),
             actor=org.secretary,
             authorize=authorize or local_policy(org.secretary),
             operations={"review": ask},
@@ -252,6 +253,7 @@ async def review_organization(
 async def owner_decision(org, project, request, design, *, owner, authorize, decision):
     lib = WorkflowLibrary(
         directory(org, project),
+        journal=(org, project),
         actor=org.secretary,
         authorize=authorize,
         operations={"decision": decision},

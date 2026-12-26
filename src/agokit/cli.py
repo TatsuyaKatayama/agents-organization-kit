@@ -174,6 +174,12 @@ def parser():
     projects.add_parser("list", help="案件一覧").set_defaults(action="projects")
 
     sessions = commands.add_parser("session", help="対話の記録").add_subparsers(required=True)
+    history = sessions.add_parser("history", help="案件の会話と手順を時系列で取得")
+    history.add_argument("--project", required=True)
+    history.add_argument("--after", type=int, default=0)
+    history.add_argument("--limit", type=int, default=50)
+    history.add_argument("--body", action="store_true", help="保存した依頼と回答の本文を含める")
+    history.set_defaults(action="conversation_history")
     start = sessions.add_parser("open", help="セッションを記録")
     start.add_argument("project")
     start.add_argument("--agent", help="省略時は秘書")
@@ -309,9 +315,13 @@ def run(args):
 
         return report(org, **args)
     if action == "resume":
-        from .dispatch import resume_session
+        from .dialogue import resume
 
-        return asyncio.run(resume_session(org, **args))
+        return asyncio.run(resume(org, **args))
+    if action == "conversation_history":
+        from .conversation import history
+
+        return history(org, **args)
     if action == "extension":
         handler = args.pop("handler")
         from . import authoring
@@ -374,7 +384,7 @@ def run(args):
     if action == "ask":
         from dataclasses import asdict
 
-        from .dispatch import ask
+        from .dialogue import ask
 
         team = args.pop("procedure_team", None)
         if team:

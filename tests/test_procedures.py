@@ -133,6 +133,11 @@ def bindings(org, project):
         self.assertEqual(result["state"], "completed", result)
         self.assertEqual(result["branch"], "approve")
         self.assertEqual(self.execute(key), result)
+        history = self.run_cli("session", "history", "--project", "demo")
+        self.assertEqual(history[-1]["branch"], "approve")
+        self.assertEqual(
+            [e["workflow"] for e in history if e["kind"] == "start"], ["meeting", "approval"]
+        )
         self.assertEqual(
             [v[1] for v in self.calls],
             [

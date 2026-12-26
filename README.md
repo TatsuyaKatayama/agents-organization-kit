@@ -73,7 +73,7 @@ agokit job list --project demo
 
 ### 保存先と予算
 
-組織の定義は `agents/`、`skills/`、`teams/`、`workflows/` などに置きます。リポジトリ直下の `user/` は本体 Git の対象外です。実行履歴の `.agokit/` と案件ファイルの `workspaces/` は別途バックアップしてください。台帳は平文なので認証情報を記録しないでください。
+組織の定義は `agents/`、`skills/`、`teams/`、`workflows/` などに置きます。リポジトリ直下の `user/` は本体 Git の対象外です。実行履歴の `.agokit/` と案件ファイルの `workspaces/` は別途バックアップしてください。[会話履歴](docs/manual/会話履歴.md)には依頼・回答も平文で残ります。認証情報を入力しないでください。`agokit session history --project demo` で本文を省いて経緯を確認できます。
 
 [消費資源管理](docs/design/資源管理/README.md)では、消費量が不明な場合も記録を残します。予算未設定・努力目標のみの場合は警告して別操作を続けられます。厳守枠の未照合や違反がある契約は照合まで停止します。
 
