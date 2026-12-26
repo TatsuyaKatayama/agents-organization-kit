@@ -1,6 +1,7 @@
 """Composable standard workflows. Only trusted Python callers install operations."""
 
 import asyncio
+import inspect
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -170,10 +171,53 @@ def combine(results):
     return out
 
 
+def overrides(org):
+    """Read only trusted organization files. Discovery never executes user code."""
+    if org is None:
+        return {}
+    folder = org.root / "workflows" / "standard"
+    if folder.resolve() != folder or (folder.exists() and not folder.is_dir()):
+        raise ValueError("標準手順の上書き先が不正です")
+    sources = {}
+    for path in sorted(folder.glob("*.py")):
+        if path.resolve() != path or not path.is_file() or path.stem not in DEFINITIONS:
+            raise ValueError(f"標準手順の上書き名またはパスが不正です {path.name}")
+        sources[path.stem] = path.read_text(encoding="utf8")
+    return sources
+
+
+def library_version(sources):
+    return digest([RELEASE, sources]) if sources else RELEASE
+
+
+def implementation(name, sources):
+    if name not in sources:
+        return DEFINITIONS[name]
+    filename = f"workflows/standard/{name}.py"
+    namespace = {"__name__": "standard." + name}
+    try:
+        exec(compile(sources[name], filename, "exec"), namespace)  # noqa: S102 - trusted, pinned Python
+        fn = namespace["run"]
+        inspect.signature(fn).bind(None)
+        require(inspect.iscoroutinefunction(fn), "async def run(ctx) が必要です")
+        return fn
+    except Exception as exc:
+        raise OnHold(f"{filename} の読み込み失敗。async def run(ctx) を確認してください") from exc
+
+
 class WorkflowLibrary:
     def __init__(
-        self, directory, *, actor: str, authorize, operations: dict[str, Operation], clock=time.time
+        self,
+        directory,
+        *,
+        actor: str,
+        authorize,
+        operations: dict[str, Operation],
+        clock=time.time,
+        org=None,
     ):
+        self.sources = overrides(org)
+        self.release = library_version(self.sources)
         self.actor = field({"actor": actor}, "actor")
         self.authorize = authorize
         self.operations = dict(operations)
@@ -211,14 +255,20 @@ class WorkflowLibrary:
             self.check(
                 self.actor, "run", {"run": key, "parent": parent, "name": name, "inputs": inputs}
             )
-            old = self.store.begin(key, parent, self.actor, name, version, inputs, RELEASE)
+            old = self.store.begin(key, parent, self.actor, name, version, inputs, self.release)
         except (OnHold, Denied) as exc:
             return {"state": "held", "reason": str(exc)}
         if old is not None:
             return old
         ctx = Step(self, key, inputs)
         try:
-            result = await DEFINITIONS[name](ctx)
+            result = await implementation(name, self.sources)(ctx)
+            require(isinstance(result, dict), "標準手順の戻り値には辞書が必要です")
+            require(
+                result.get("state", "completed") in FINAL | {"held", "unknown", "cancel_requested"},
+                "標準手順の状態が不正です",
+            )
+            encode(result)
             result.setdefault("state", "completed")
         except Unknown as exc:
             result = {"state": "unknown", "step": str(exc)}

@@ -195,7 +195,7 @@ def build(
     db, org, name, team=None, project=None, role="secretary", *, candidate=None, standard=None
 ):
     from .compiler import release, verified
-    from .library import DEFINITIONS, RELEASE, VERSION
+    from .library import DEFINITIONS, VERSION, library_version, overrides
     from .workflows import Team, _deployment, config_version, project_team, workflow_path
 
     limits, limit_hash = metadata(org, "dependency_limits.yaml")
@@ -211,6 +211,10 @@ def build(
     )
     plan = Plan(org, project, team, role, name)
     plan.records["limits"] = limit_hash
+    sources = overrides(org)
+    library = library_version(sources)
+    if sources:
+        plan.records["standard_overrides"] = library
     stack = []
     done = {}
     count = 0
@@ -259,7 +263,7 @@ def build(
         try:
             if kind == "standard":
                 check(n in DEFINITIONS, "未登録の標準手順")
-                plan.records[path] = RELEASE
+                plan.records[path] = library
                 if n == "user_workflow":
                     child_team = Team.load(org, validate_id(data["team"]))
                     if project:

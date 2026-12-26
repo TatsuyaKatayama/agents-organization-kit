@@ -4,6 +4,7 @@ import ast
 import asyncio
 import inspect
 
+from .library import overrides
 from .organization import Organization
 from .service_runtime import CONTRACTS
 from .workflows import Context, Team, workflow_path
@@ -62,7 +63,12 @@ def parts(org, query="", detail=None):
         if detail not in CONTRACTS:
             raise ValueError("標準手順がありません")
         args, ops = CONTRACTS[detail]
-        data = {"name": detail, "purpose": PURPOSES[detail], "inputs": args.split()}
+        data = {
+            "source": "user" if detail in overrides(org) else "builtin",
+            "name": detail,
+            "purpose": PURPOSES[detail],
+            "inputs": args.split(),
+        }
         if detail in EXAMPLES:
             example, fields = EXAMPLES[detail]
             return {**data, "example": "await " + example, "returns": fields}
@@ -246,4 +252,4 @@ def mock(org, name, team, draft=False):
         if type(output) is not str:
             raise ValueError("戻り値には文字列が必要です")
         paths[branch] = ctx.calls
-    return {**info, "paths": paths, "acp_calls": 0}
+    return {**info, "paths": paths, "acp_calls": 0, "unexecuted_overrides": sorted(overrides(org))}

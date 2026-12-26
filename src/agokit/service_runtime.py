@@ -10,7 +10,7 @@ from .compiler import release
 from .deployment import Deployment
 from .execution import OnHold
 from .ledger import read_only
-from .library import RELEASE, WorkflowLibrary, dependencies, field, require
+from .library import WorkflowLibrary, dependencies, field, library_version, overrides, require
 from .monitor import file_operation
 from .operations import OperationService
 from .organization_review import review_organization
@@ -62,10 +62,12 @@ def inventory(org, name=None):
     from .procedures import CUSTOM, category
 
     rows = []
+    sources = overrides(org)
     for key, (inputs, ops) in CONTRACTS.items():
         rows.append(
             {
                 "procedure": "standard/" + key,
+                "source": "user" if key in sources else "builtin",
                 "version": "1",
                 "category": category(key),
                 "request_bindings": sorted(CUSTOM.get(key, ())),
@@ -133,7 +135,7 @@ def pinned(db, spec):
     from .dependencies import build
     from .library import VERSION
 
-    versions = {"library": RELEASE, "config": db.org.root.name}
+    versions = {"library": library_version(overrides(db.org)), "config": db.org.root.name}
     kind, name = spec["procedure"].split("/")
     data = spec["inputs"]
     project = spec["project"]
@@ -331,7 +333,9 @@ async def execute(org, row):
         operations, route_args = build(
             org, project, group, subject, name, data, options, authorize, workflow, workflow_status
         )
-    lib = WorkflowLibrary(directory, actor=actor_id, authorize=authorize, operations=operations)
+    lib = WorkflowLibrary(
+        directory, org=org, actor=actor_id, authorize=authorize, operations=operations
+    )
     if row["cancel"]:
         if name in ("wait", "external_job") and "stop" not in operations:
             raise OnHold("停止先未登録。外部処理を確認してください")

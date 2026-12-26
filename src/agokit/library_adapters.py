@@ -93,6 +93,7 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
     lib = WorkflowLibrary(
         directory,
         actor=context.execution.executor_id,
+        org=context.org,
         authorize=authorize,
         operations={**builtins, **operations, "consult": builtins["consult"]},
     )
