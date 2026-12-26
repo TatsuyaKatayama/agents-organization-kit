@@ -299,7 +299,9 @@ def build(
                 ]
                 side = digest(manifest)
             else:
-                raw = workflow_path(org, n).read_bytes()
+                from .workflows import source_path
+
+                raw = (source_path(org, n) if db else workflow_path(org, n)).read_bytes()
                 h = sha(raw)
                 children, side, warnings = declarations(org, n, raw)
                 plan.warnings.extend(f"{path}: {v}" for v in warnings)

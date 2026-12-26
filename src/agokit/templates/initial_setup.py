@@ -75,15 +75,7 @@ def build(org, settings):
         datetime.fromisoformat(settings["expires"]),
         workspace_roles=settings["workspace_roles"],
         policy_id=fingerprint(settings),
-        recovery_policy=recovery_policy(settings.get("recovery", {})),
     )
-
-
-def recovery_policy(grants):
-    def authorize(target, item):
-        return grants.get(item.name)
-
-    return authorize
 
 
 async def run(ctx, task):

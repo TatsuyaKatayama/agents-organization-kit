@@ -42,15 +42,6 @@ class BootstrapTest(OrganizationCase):
             self.driver,
             datetime.now(UTC) + timedelta(minutes=5),
             policy_id="test",
-            recovery_policy=lambda t, r: {
-                "deployment": t.name,
-                "expires": self.parent.expires.isoformat(),
-                "revoked": False,
-                "procedure": r.procedure,
-                "operation": "install",
-                "version": r.version,
-                "evidence": "test",
-            },
         )
 
     def test_workspace_prevents_apply_until_passed(self):
@@ -72,38 +63,17 @@ class BootstrapTest(OrganizationCase):
             with read_only(self.org) as db:
                 self.assertFalse(db.db.execute("select 1 from construction").fetchone())
 
-    def test_recovery_policy_checked_before_dispatch(self):
-        for granted, online in ((False, True), (True, False)):
-            self.parent.recovery_policy = lambda *args, granted=granted: granted
-            with (
-                patch("agokit.probes.probe", return_value=online),
-                patch.object(self.parent, "change") as change,
-            ):
-                with self.assertRaises(OnHold):
-                    target = Mock()
-                    target.name = self.name
-                    self.parent.delegate_recovery(target, self.parent.items[0])
-                change.assert_not_called()
-
-    def test_missing_policy_and_offline(self):
-        target = Mock()
-        target.name = self.name
-        self.parent.owner = "test"
-        item = self.parent.items[0]
-        for policy, online in (
-            (None, True),
-            (self.parent.recovery_policy, False),
-            (self.parent.recovery_policy, OSError()),
+    def test_common_failure_never_delegates(self):
+        with (
+            patch.object(self.parent, "agent") as agent,
+            self.assertRaisesRegex(OnHold, "導入失敗"),
         ):
-            self.parent._recoverable.add(item)
-            with (
-                patch.object(self.parent, "recovery_policy", policy),
-                patch("agokit.probes.probe", side_effect=[online]),
-                patch.object(self.parent, "change") as change,
-                self.assertRaises(OnHold),
-            ):
-                self.parent.delegate_recovery(target, item)
-            change.assert_not_called()
+            self.parent.run(self.parent.digest)
+        agent.assert_not_called()
+        self.driver.install.assert_called_once()
+        self.ready.add("common")
+        self.parent.stage(self.parent.digest, "common")
+        self.driver.install.assert_called_once()
 
     def test_common_approval_and_revocation(self):
         from dataclasses import replace
@@ -136,32 +106,6 @@ class BootstrapTest(OrganizationCase):
             )
         self.assertEqual(reconnect()["reason"], "missing")
 
-    def test_denied_recovery(self):
-        for change in (
-            {"revoked": True},
-            {"deployment": "other"},
-            {"evidence": ""},
-            {"operation": "write"},
-            {"expires": "2001-01-01T00:00:00+00:00"},
-            {"expires": "bad"},
-        ):
-            item = self.parent.items[0]
-            target = Mock()
-            target.name = self.name
-            self.parent.owner = "test"
-            self.parent._recoverable.add(item)
-            with (
-                patch.object(
-                    self.parent,
-                    "recovery_policy",
-                    return_value={**self.parent.recovery_policy(target, item), **change},
-                ),
-                patch.object(self.parent, "change") as install,
-                self.assertRaises(OnHold),
-            ):
-                self.parent.delegate_recovery(target, item)
-            install.assert_not_called()
-
     def test_trial_exception_can_retry(self):
         self.ready.add("common")
         self.parent.workspace_roles = {self.name: "read"}
@@ -180,44 +124,36 @@ class BootstrapTest(OrganizationCase):
                 self.parent.stage(self.parent.digest, "common", finish=True)["finished"]
             )
 
+    def installed(self, target, item):
+        self.ready.add(item.name)
+        return "ok"
+
     def test_stage(self):
+        self.driver.install.side_effect = self.installed
+
         def agent(t, r, token):
             self.ready.add(r.name)
             return True
 
         with patch.object(self.parent, "agent", side_effect=agent) as run:
-            for phase, count in (("definitions", 0), ("common", 1), ("individual", 2), ("test", 2)):
+            for phase, count in (("definitions", 0), ("common", 0), ("individual", 1), ("test", 1)):
                 result = self.parent.stage(self.parent.digest, phase)
                 self.assertFalse(result["applied"])
                 self.assertEqual(run.call_count, count)
             self.parent.run(self.parent.digest)
-            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_count, 1)
 
     def test_install(self):
+        self.driver.install.side_effect = self.installed
+
         def agent(t, r, token):
             self.ready.add(r.name)
             return True
 
         with patch.object(self.parent, "agent", side_effect=agent) as run:
             self.parent.run(self.parent.digest)
-        self.assertEqual(run.call_count, 2)
-        import json
-
-        rows = [
-            json.loads(p.read_text(encoding="utf8"))
-            for p in (self.root / ".agokit/setup-audit").glob("*.json")
-        ]
-        (row,) = [r for r in rows if r["operation"] == "recovery"]
-        self.assertEqual(row["session"], run.call_args_list[0].args[2])
-        self.assertEqual(row["reservation"] + "-acp", row["session"])
-        self.assertEqual(row["resources"], {"operations": 1})
-        self.assertEqual(row["lock"], "acquired")
-        self.assertEqual(row["machine"], "C")
-        self.assertEqual(row["reason"], "ok")
-        self.assertEqual(row["sha256"], self.parent.items[0].sha256)
-        self.assertEqual(row["procedure"], self.parent.items[0].procedure)
-        self.assertTrue(row["online"] and row["started"] and row["ended"] and row["checked"])
-        self.assertEqual(row["grant"]["deployment"], self.name)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[1].phase, "individual")
         self.driver.install.assert_called_once()
         self.assertEqual(self.run_cli("status")["machines"][self.name]["state"], "ready")
         with read_only(self.org) as db:
@@ -225,7 +161,7 @@ class BootstrapTest(OrganizationCase):
                 db.db.execute(
                     "SELECT count(*) FROM construction_events WHERE actor IN ('agent','standard')"
                 ).fetchone()[0],
-                3,
+                2,
             )
 
     def test_hold_and_resume(self):

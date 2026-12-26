@@ -52,7 +52,10 @@ class RunStore:
 
     @contextmanager
     def exclusive(self, key):
-        with closing(sqlite3.connect(self.folder / (digest(key) + ".lock"), timeout=0)) as lock:
+        name = digest(key)
+        if len(str(self.folder)) > 150:
+            name = name[:32]
+        with closing(sqlite3.connect(self.folder / (name + ".lock"), timeout=0)) as lock:
             try:
                 lock.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
@@ -155,6 +158,10 @@ class RunStore:
                     "INSERT INTO effects VALUES(?,?,?,?,'unknown',NULL)", (key, step, sig, op)
                 )
             self.log(db, key, "reserved", step=step, operation=op, signature=sig)
+
+    def log_interruption(self, key, step):
+        with self.transaction() as db:
+            self.log(db, key, "acp_status_requested", step=step)
 
     def resolve(self, key, step, value, evidence):
         with self.transaction() as db:

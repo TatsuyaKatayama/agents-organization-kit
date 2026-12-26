@@ -122,6 +122,55 @@ def control(org, job, role, command):
         return db._job(job)
 
 
+def interrupted(db, pid, root):
+    """Called after wait(), inside the service transition to held."""
+    import socket
+
+    from .budgets import BudgetManager
+    from .ledger import now
+
+    calls = db.rows(
+        "SELECT * FROM operation_calls WHERE pid=? AND owner=? AND state IN ('sending','reserved')",
+        pid,
+        socket.gethostname(),
+    )
+    for call in calls:
+        job = call["job"]
+        if call["kind"] not in ("service", "workflow", "ask"):
+            continue
+        if job and db._job(job)["state"] == "running":
+            if call["kind"] == "workflow":
+                identity = json.loads(get(db, job)["identity"])
+                save(db, job, {"kind": "process", "id": uuid4().hex})
+                transition(db, job, "suspend", identity["role"], stopped=True)
+            elif call["kind"] == "ask":
+                for turn in db.rows("SELECT session FROM acp_turns WHERE job=?", job):
+                    sid = turn["session"]
+                    event = f"acp:{sid}"
+                    if db.db.execute(
+                        "SELECT 1 FROM spending WHERE id=? AND state='reserved'", (event,)
+                    ).fetchone():
+                        BudgetManager(db).unknown(event)
+                    db.db.execute(
+                        "UPDATE acp_runs SET stop_reason='interrupted' WHERE session=? AND stop_reason IS NULL",
+                        (sid,),
+                    )
+                # The local request ended. The external effect remains unknown in RunStore.
+                db._record(
+                    job, None, "interrupted", "cancelled", actor="core", note="外部操作の確認が必要"
+                )
+        if job:
+            db.db.execute(
+                "UPDATE sessions SET closed_at=? WHERE closed_at IS NULL AND id IN (SELECT session FROM job_sessions WHERE job=? AND attempt=?)",
+                (now(), job, call["attempt"]),
+            )
+        db.db.execute(
+            "UPDATE operation_calls SET state='cancelled',updated=? WHERE id=?", (now(), call["id"])
+        )
+    if root and db._job(root)["state"] == "running":
+        raise ValueError("中断対象を特定できません")
+
+
 def restore(db, job, identity, release):
     row = get(db, job)
     if not row["pending"] or json.loads(row["identity"]) != identity:
@@ -131,6 +180,11 @@ def restore(db, job, identity, release):
     role = identity["role"]
     if db._job(job)["state"] == "suspended":
         transition(db, job, "resume", role)
+    if event.get("requires_release") and not release.strip():
+        raise ValueError("手順が再開の根拠を要求しています")
+    if event["kind"] == "process":
+        db.db.execute("UPDATE workflow_boundaries SET pending=NULL,pause=0 WHERE job=?", (job,))
+        return
     if event["kind"] in ("meeting", "approval"):
         from .workflow_gate import finish
 
@@ -140,9 +194,7 @@ def restore(db, job, identity, release):
             raise ValueError("担当者の訂正回答が必要です")
         value = event["corrected"]
     elif event["kind"] == "limit":
-        if not release.strip():
-            raise ValueError("上限解除の根拠が必要です")
-        value = release
+        value = release or True
     else:
         value = event.get("child", True)
     if event["kind"] == "child":
@@ -150,6 +202,8 @@ def restore(db, job, identity, release):
         if db._job(value)["parent"] != job or not child["pending"]:
             raise ValueError("子の再開条件不一致")
         nested = json.loads(child["pending"])
+        if nested.get("requires_release") and not release.strip():
+            raise ValueError("子手順が再開の根拠を要求しています")
         if nested["kind"] in ("meeting", "approval"):
             from .workflow_gate import expired
 
@@ -157,8 +211,6 @@ def restore(db, job, identity, release):
                 raise ValueError("子の判断待ちです")
         if nested["kind"] == "invalid_response" and not nested.get("corrected"):
             raise ValueError("子の訂正回答が必要です")
-        if nested["kind"] == "limit" and not release.strip():
-            raise ValueError("子の上限解除根拠が必要です")
     if event["kind"] != "child" or not json.loads(row["history"]).get(event["key"]):
         remember(db, job, event["key"], value)
     transition(

@@ -253,11 +253,11 @@ def checked_tree(data):
 
 
 def load_entry(ledger, ctx, name):
-    from .workflows import workflow_path
+    from .workflows import source_path
 
     manifest = release(ledger, name)
     if manifest is None:
-        path = workflow_path(ctx.org, name)
+        path = source_path(ctx.org, name)
         return None, None, path, path.read_bytes()
     if manifest["team"] != ctx.team.name or manifest["config"] != config_version(ctx.org, ctx.team):
         raise ValueError("承認時の構成と一致しません")

@@ -111,7 +111,20 @@ def inventory(org, name=None):
 def context_policy(ctx):
     def check(actor, op, data):
         ctx._current()
-        return actor == ctx.execution.executor_id and op in ("run", "consult", "history", "status")
+        if actor == ctx.execution.executor_id:
+            return op in (
+                "run",
+                "consult",
+                "history",
+                "status",
+                "issue",
+                "review",
+                "opinion",
+                "proposal",
+                "chair",
+                "minutes",
+            )
+        return actor in ctx.team.members and op in ("report", "review", "chair")
 
     return check
 
@@ -240,7 +253,9 @@ async def execute(org, row):
                 if j["state"] in ("completed", "failed", "cancelled"):
                     return {"state": j["state"], "job": j["id"]}
                 require(j["state"] in ("suspended", "waiting"), "ジョブの判定待ち")
-        return await run_workflow(org, name, project, **workflow_args(data), resume=row["resume"])
+        return await run_workflow(
+            org, name, project, **workflow_args(data), resume=row["resume"], _service_id=key
+        )
     if kind == "agent":
         require(authorize(org.secretary, "agent", spec), "担当依頼の権限不足")
         if row["resume"]:

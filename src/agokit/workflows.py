@@ -84,7 +84,11 @@ def workflow_path(org: Organization, name: str) -> Path:
     path = published_path(org, validate_id(name))
     if path:
         return path
-    path = org.root / "workflows" / f"{name}.py"
+    return source_path(org, name)
+
+
+def source_path(org, name):
+    path = org.root / "workflows" / f"{validate_id(name)}.py"
     if not path.is_file() or not path.resolve().is_relative_to(org.root / "workflows"):
         raise ValueError(f"ワークフローがありません: {name}")
     return path
@@ -176,6 +180,8 @@ class Context:
     plan: object = None
     node: tuple = ()
     verify_pin: object = None
+    service_id: str | None = None
+    interrupted: bool = False
 
     def _current(self):
         current = _current_team(self.org, self.execution) if self.execution else self.team
@@ -200,6 +206,11 @@ class Context:
                 self.job, self.execution.attempt_id, create=True
             )
 
+    def _slot(self):
+        index = self.cursor.get("operation", 0) + 1
+        self.cursor["operation"] = index
+        return f"auto:{index}"
+
     async def consult(
         self,
         role,
@@ -210,9 +221,81 @@ class Context:
         refs=(),
         check=None,
         bridge=None,
+        key=None,
+    ):
+        """Same journal as standard consult, preserving the ACP response envelope."""
+        data = {"role": role, "question": question}
+        if source is not None or refs or bridge is not None or timeout != DEFAULT_TIMEOUT:
+            data.update(timeout=timeout, source=source, refs=repr(refs), bridge=bridge is not None)
+        result = await self._simple(
+            "consult",
+            data,
+            key,
+            check=check,
+            transport={"timeout": timeout, "source": source, "refs": refs, "bridge": bridge},
+        )
+        answer = result["answer"]
+        if isinstance(answer.get("management"), dict):
+            from .registry import ToolResult
+
+            answer["management"] = ToolResult(**answer["management"])
+        return answer
+
+    async def instruct(self, recipient, instruction, *, key=None):
+        result = await self._simple(
+            "instruction", {"recipient": recipient, "instruction": instruction}, key
+        )
+        return result["report"]
+
+    async def audit(self, author, reviewer, artifact, conditions, *, key=None):
+        return await self._simple(
+            "review",
+            {
+                "author": author,
+                "reviewer": reviewer,
+                "artifact": artifact,
+                "conditions": conditions,
+            },
+            key,
+        )
+
+    async def meeting(self, chair, members, topic, *, organizer=None, recorder=None, key=None):
+        return await self._simple(
+            "meeting",
+            {
+                "chair": chair,
+                "members": members,
+                "topic": topic,
+                "organizer": organizer or self.role,
+                "recorder": recorder or chair,
+            },
+            key,
+        )
+
+    async def _simple(self, name, inputs, key, **options):
+        from .execution import OnHold
+
+        result = await self._standard(key or self._slot(), name, inputs, **options)
+        if result["state"] != "completed":
+            raise OnHold(
+                result.get("reason") or f"{name} {result['state']} {result.get('step', '')}"
+            )
+        return result
+
+    async def _ask(
+        self,
+        role,
+        question,
+        timeout=DEFAULT_TIMEOUT,
+        *,
+        source=None,
+        refs=(),
+        check=None,
+        bridge=None,
+        relation="consult",
     ):
         current = self._current()
-        coordination.allow(current, "consult", self.role, role)
+        coordination.allow(current, relation, self.role, role)
         if role not in self.team.members:
             raise ValueError(f"依頼先がチームにありません: {role}")
         if current.members.get(role) != self.team.members[role]:
@@ -273,12 +356,20 @@ class Context:
                 db.close_session(sid)
 
     async def standard(self, key, name, inputs, *, operations=None, authorize=None, check=None):
+        if self.plan:
+            self.plan.allow(self.node, "standard", name, self.role, self.node[2], inputs)
+        return await self._standard(
+            key, name, inputs, operations=operations, authorize=authorize, check=check
+        )
+
+    async def _standard(
+        self, key, name, inputs, *, operations=None, authorize=None, check=None, transport=None
+    ):
         from .library_adapters import for_context
         from .service_runtime import context_policy
 
         self._current()
-        if self.plan:
-            self.plan.allow(self.node, "standard", name, self.role, self.node[2], inputs)
+        checkpoints.boundary(self, f"before:{key}")
         policy = authorize or context_policy(self)
 
         def guarded(actor, op, data):
@@ -291,8 +382,14 @@ class Context:
             authorize=guarded,
             operations=operations or {},
             check=check,
+            transport=transport,
+            inputs=inputs,
         )
-        return await lib.run(f"{self.job}:{key}", name, inputs)
+        result = await lib.run(f"{self.job}:{key}", name, inputs)
+        if lib.dispatch_error is not None:
+            raise lib.dispatch_error
+        checkpoints.boundary(self, f"after:{key}")
+        return result
 
     def note(self, text, artifact=None):
         self._current()
@@ -387,6 +484,27 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             ctx.route.verify_approver(db, ctx.team)
         if ctx.route and ctx.role != "secretary":
             ctx.route.verify(db, ctx.role, Deployment.load(ctx.org, ctx.team.members[ctx.role]))
+        # Link nested calls before execution so a process interruption never
+        # allocates a second child for the same slot.
+        child_key = None
+        if ctx.service_id and ctx.job is not None and not builtin:
+            from .run_store import digest
+
+            child_key = "child-run:" + ctx._slot()
+            signature = digest([name, ctx.role, scope, version, task])
+            cached = json.loads(checkpoints.get(db, ctx.job)["history"]).get(child_key)
+            if cached:
+                dependency_check(
+                    cached["signature"] == signature and resume in (None, cached["job"]),
+                    "子手順の再開条件不一致",
+                )
+                resume = cached["job"]
+                child = checkpoints.get(db, resume)
+                finished = json.loads(child["history"]).get("workflow-result")
+                if finished:
+                    return finished
+                if not child["pending"]:
+                    raise ValueError("子手順の状態を確認してください")
         job = (
             resume
             if resume is not None
@@ -399,6 +517,8 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             )["id"]
         )
         bind(db, job)
+        if child_key and resume is None:
+            checkpoints.remember(db, ctx.job, child_key, {"job": job, "signature": signature})
         checkpoints.schema(db.db)
         deployment = _deployment(ctx.org, ctx.team, ctx.role)
         identity = {
@@ -419,7 +539,11 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         }
         if builtin:
             identity["builtin"] = True
+        interrupted = False
         if resume is not None:
+            interrupted = (
+                json.loads(checkpoints.get(db, job)["pending"] or "{}").get("kind") == "process"
+            )
             checkpoints.restore(db, job, identity, release)
             db.attach(job, ctx.session)
         else:
@@ -461,6 +585,15 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             )
             if ctx.job is None:
                 coordination.snapshot(db, ctx.team, job)
+        if (
+            ctx.service_id
+            and ctx.job is None
+            and not db.db.execute(
+                "UPDATE service_runs SET resume=? WHERE id=? AND state='running' AND (resume IS NULL OR resume=?)",
+                (job, ctx.service_id, job),
+            ).rowcount
+        ):
+            raise ValueError("委託先が変更されています")
         db.update_job(job, ctx.session, "running")
     try:
         if manifest is None and not builtin:
@@ -478,6 +611,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                 execution=metadata,
                 release=release,
                 cursor={},
+                interrupted=interrupted,
                 plan=plan,
                 node=(name, ctx.role, scope),
             )
@@ -492,6 +626,13 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             if ctx.route:
                 ctx.route.verify_approver(db, ctx.team)
             db.update_job(job, ctx.session, "completed" if builtin else "approval")
+            if child_key:
+                checkpoints.remember(
+                    db,
+                    job,
+                    "workflow-result",
+                    {"job": job, "state": "approval", "response": result},
+                )
     except checkpoints.Parked:
         with connect(ctx.org) as db:
             event = json.loads(checkpoints.get(db, job)["pending"])
@@ -527,6 +668,7 @@ async def run_workflow(
     release="",
     _builtin=False,
     _verify_pin=None,
+    _service_id=None,
 ):
     group = Team.load(org, team)
     if role not in group.proposers:
@@ -542,7 +684,18 @@ async def run_workflow(
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
         return await _execute(
-            Context(org, group, project, role, sid, None, (), route=route, verify_pin=_verify_pin),
+            Context(
+                org,
+                group,
+                project,
+                role,
+                sid,
+                None,
+                (),
+                route=route,
+                verify_pin=_verify_pin,
+                service_id=_service_id,
+            ),
             name,
             task,
             resume=resume,

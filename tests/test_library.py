@@ -246,6 +246,11 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
             "conditions": ["api"],
         }
         r = await self.lib().run("q", "quality", d)
+        self.assertEqual(r["branch"], "revise")
+        self.assertEqual(self.count("create"), 1)
+        r = await self.lib().run(
+            "next", "quality", dict(d, previous=r["review"], artifact=r["artifact"])
+        )
         self.assertEqual(r["receipt"]["purpose"], "acceptance")
         self.assertEqual(r["artifact"]["sha256"], "b" * 64)
         self.assertEqual(self.count("review"), 2)
@@ -264,7 +269,7 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         for op in ("base", "connect", "definitions", "individual", "repair", "test"):
             self.ops[op] = lambda p: {"status": "ok"}
         self.ops.update(
-            common=lambda p: {"status": "failed", "recoverable": True},
+            common=lambda p: {"status": "ok"},
             diagnose=diagnose,
             apply=lambda p: p,
         )
@@ -279,13 +284,15 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
                 "connect",
                 "definitions",
                 "common",
-                "repair",
                 "individual",
                 "individual",
                 "test",
             ],
         )
         self.assertEqual(self.count("apply"), 1)
+        self.ops["common"] = lambda p: {"status": "failed", "recoverable": True}
+        self.assertEqual((await self.lib().run("failure", "deploy", data))["state"], "failed")
+        self.assertEqual(self.count("repair"), 0)
         self.ops["common"] = lambda p: {"status": "unknown"}
         self.assertEqual((await self.lib().run("unknown", "deploy", data))["state"], "unknown")
         self.assertEqual(self.count("apply"), 1)

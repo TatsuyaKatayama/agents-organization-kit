@@ -166,15 +166,49 @@ def workflow_create(org, name, team, steps):
         "async def run(ctx, task):",
         "    text = task",
     ]
+    author = None
     for step in steps:
+        kind, sep, rest = step.partition(":")
         if step.startswith("@"):
             sub = validate_id(step[1:])
             workflow_check(org, sub)
             lines.append(f"    reply = await ctx.run({sub!r}, text)")
+            author = None
+        elif kind == "review" and sep:
+            who, _, criterion = rest.partition(":")
+            if not author or who == author or who not in group.members or not criterion.strip():
+                raise ValueError("審査には直前の作成者、別の審査役、条件が必要です")
+            lines.extend(
+                [
+                    f"    audit = await ctx.audit({author!r}, {who!r}, text, [{criterion!r}])",
+                    '    if audit["branch"] == "revise":',
+                    '        return str(audit["review"])',
+                ]
+            )
+            continue
+        elif kind == "meeting" and sep:
+            chair, _, rest = rest.partition(":")
+            recorder, _, people = rest.partition(":")
+            members = people.split(",")
+            if not {chair, recorder, *members} <= group.members.keys() or len(set(members)) != len(
+                members
+            ):
+                raise ValueError("議長・記録者・重複しない参加者を指定してください")
+            lines.extend(
+                [
+                    f"    meeting = await ctx.meeting({chair!r}, {members!r}, text, recorder={recorder!r})",
+                    '    text = meeting["minutes"]["text"]',
+                ]
+            )
+            author = None
+            continue
         else:
-            if step not in group.members:
-                raise ValueError(f"チームに存在しない役割です: {step}")
-            lines.append(f"    reply = await ctx.consult({step!r}, text)")
+            who = rest if sep else step
+            if who not in group.members or (sep and kind not in ("instruction", "consult")):
+                raise ValueError(f"手順か役割が不明です: {step}")
+            method = "instruct" if sep and kind == "instruction" else "consult"
+            lines.append(f"    reply = await ctx.{method}({who!r}, text)")
+            author = who
         lines.extend(
             [
                 '    if reply["state"] != "approval":',
@@ -240,6 +274,15 @@ def register(commands, targets, teams, flows):
     w.add_argument("--team", required=True)
     w.add_argument("--step", dest="steps", action="append", required=True)
     sub(flows, "check", workflow_check)
+    from .workflow_parts import mock, parts
+
+    lookup = flows.add_parser("parts", help="目的別の標準手順と呼出例")
+    lookup.add_argument("query", nargs="?", default="")
+    lookup.add_argument("--detail")
+    lookup.set_defaults(action="extension", handler=parts)
+    trial = sub(flows, "mock", mock)
+    trial.add_argument("--team", required=True)
+    trial.add_argument("--draft", action="store_true")
     from . import compiler
 
     for verb, handler in [("generate", compiler.generate), ("publish", compiler.publish)]:

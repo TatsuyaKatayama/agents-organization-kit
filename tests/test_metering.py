@@ -83,6 +83,7 @@ class MeterTests(OrganizationCase):
     def test_overflow_quarantine(self):
         self.stream()
         self.configure(receive=4)
+        self.limit("characters", "--hard", 100000)
         self.assertIn("受信上限", self.ask(True))
         self.assertEqual(self.run_cli("job", "list")[-1]["state"], "unknown")
         status = self.run_cli("budget", "show")
@@ -208,6 +209,7 @@ class MeterTests(OrganizationCase):
     def test_timeout_recovery(self):
         self.stream("slow")
         self.configure(receive=200)
+        self.limit("characters", "--hard", 100000)
         self.assertIn(
             "時間切れ",
             self.run_cli(

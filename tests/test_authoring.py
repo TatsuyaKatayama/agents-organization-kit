@@ -7,6 +7,75 @@ ECHO = Path(__file__).resolve().parents[1] / "examples/echo_acp.py"
 
 
 class AuthoringTest(OrganizationCase):
+    def test_compose_and_mock(self):
+        from agokit.service_runtime import CONTRACTS
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        self.run_cli(
+            "team",
+            "add",
+            "dev",
+            "--member",
+            "writer=checker-local",
+            "--member",
+            "audit=checker-local",
+        )
+        self.assertEqual(set(self.run_cli("workflow", "parts")), set(CONTRACTS))
+        self.assertEqual(list(self.run_cli("workflow", "parts", "監査")), ["review"])
+        self.assertIn(
+            "ctx.audit", self.run_cli("workflow", "parts", "--detail", "review")["example"]
+        )
+        self.run_cli(
+            "workflow",
+            "create",
+            "compose",
+            "--team",
+            "dev",
+            "--step",
+            "instruction:writer",
+            "--step",
+            "review:audit:正確性",
+            "--step",
+            "meeting:audit:writer:writer,audit",
+            "--step",
+            "consult:audit",
+        )
+        result = self.run_cli("workflow", "mock", "compose", "--team", "dev", "--draft")
+        self.assertEqual(
+            result["paths"],
+            {"pass": ["instruct", "audit", "meeting", "consult"], "revise": ["instruct", "audit"]},
+        )
+        self.assertEqual(self.run_cli("session", "list"), [])
+        self.run_cli(
+            "workflow",
+            "create",
+            "bad",
+            "--team",
+            "dev",
+            "--step",
+            "instruction:writer",
+            "--step",
+            "review:writer:x",
+            error=True,
+        )
+
+    def test_mock_stays_offline(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        f = Path("workflows/example.py")
+        for stmt in (
+            "return await ctx.consult('reviewer')",
+            "return (await ctx.consult('reviewer',task))['wrong']",
+            "open('danger','w')",
+            "return 42",
+        ):
+            f.write_text("async def run(ctx, task):\n    " + stmt)
+            self.run_cli("workflow", "mock", "example", "--team", "demo", error=True)
+        self.assertFalse(Path("danger").exists())
+        self.assertFalse(self.run_cli("session", "list"))
+
     def test_author_and_run(self):
         self.run_cli("skill", "add", "verify", "--instructions", "照合する")
         self.run_cli("agent", "add", "worker", "--skill", "verify", "--instructions", "確認担当")

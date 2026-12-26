@@ -1,6 +1,7 @@
 """One local coordinator per managed organization. Never runs a command from request text."""
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -168,6 +169,46 @@ def iteration(org, generation, token, first, capacity):
     return keys
 
 
+def supervised(org, generation, key):
+    """Only the owner of this process handle can interrupt its child."""
+    with read_only(org) as db:
+        spec = json.loads(
+            db.db.execute("SELECT request FROM service_runs WHERE id=?", (key,)).fetchone()[0]
+        )
+    if not spec["procedure"].startswith("workflow/"):
+        return work(org, generation, key)
+    import multiprocessing
+
+    # spawn gives us the real Python process handle, including inside a Windows venv.
+    child = multiprocessing.get_context("spawn").Process(target=work, args=(org, generation, key))
+    child.start()
+    try:
+        while child.is_alive():
+            child.join(timeout=0.3)
+            if child.is_alive():
+                with read_only(org) as db:
+                    pause = db.db.execute(
+                        "SELECT 1 FROM service_pauses WHERE run=?", (key,)
+                    ).fetchone()
+                if pause:
+                    child.kill()
+                    child.join()
+                    from .checkpoints import interrupted
+
+                    with connect(org) as db:
+                        q = Queue(db)
+                        row = q.get(key)
+                        if row["generation"] == generation and row["state"] == "running":
+                            interrupted(db, child.pid, row["resume"])
+                            q.move(key, "held", {"reason": "pause", "job": row["resume"]})
+                    return
+        if child.exitcode:
+            raise RuntimeError("ワークフロープロセス異常終了")
+    finally:
+        child.join()
+        child.close()
+
+
 def serve(org, generation):
     token = uuid4().hex
     with claim_file(org, LOCK):
@@ -188,7 +229,7 @@ def serve(org, generation):
                     break
                 first = False
                 for key in keys:
-                    active[pool.submit(work, org, generation, key)] = key
+                    active[pool.submit(supervised, org, generation, key)] = key
                 time.sleep(0.35)
         with connect(org) as db:
             db.db.execute("DELETE FROM service_worker WHERE token=?", (token,))

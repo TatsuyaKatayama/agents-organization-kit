@@ -148,6 +148,17 @@ def vote(org, job, role, accepted, reason, parent=None):
     from .permissions import PermissionManager
 
     with connect(org) as db:
+        if parent is not None:
+            from . import checkpoints
+            from .run_store import digest
+
+            vote_key = f"vote:{job}:{role}"
+            signature = digest([accepted, reason])
+            old = json.loads(checkpoints.get(db, parent)["history"]).get(vote_key)
+            if old:
+                if old["signature"] != signature:
+                    raise ValueError("保存済みの判定と異なります")
+                return old["result"]
         row, rule = PermissionManager(db).require(job, role)
         if parent is not None and row["parent"] != parent:
             raise ValueError("対象ワークフローの子ジョブではありません。")
@@ -167,5 +178,7 @@ def vote(org, job, role, accepted, reason, parent=None):
                 manager.consume(request, current, f"workflow:{job}:{current.attempt}", local=True)
             state = "completed" if answer == "approved" else "failed"
             result = db.update_job(job, sid, state, note=reason, decision=True)
+        if parent is not None:
+            checkpoints.remember(db, parent, vote_key, {"signature": signature, "result": result})
         db.close_session(sid)
         return result

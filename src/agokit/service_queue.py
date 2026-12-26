@@ -12,6 +12,7 @@ from .scheduler import check, first, instant, occurrences
 
 FINAL = ("completed", "failed", "cancelled")
 DDL = (
+    """CREATE TABLE IF NOT EXISTS service_pauses(run TEXT PRIMARY KEY REFERENCES service_runs(id))""",
     """CREATE TABLE IF NOT EXISTS procedure_subjects(run TEXT PRIMARY KEY REFERENCES service_runs(id),body TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS service_worker(singleton INTEGER PRIMARY KEY, generation INTEGER,pid INTEGER,beat REAL, token TEXT)""",
     """CREATE TABLE IF NOT EXISTS service_runs(id TEXT PRIMARY KEY,project TEXT,request TEXT,pin TEXT,config TEXT,generation INTEGER,state TEXT,due REAL,result TEXT,schedule TEXT,origin TEXT,updated REAL,cancel INTEGER DEFAULT 0,resume INTEGER,UNIQUE(schedule,id))""",
@@ -268,6 +269,7 @@ class Queue:
         }
 
     def move(self, key, state, result, due=None):
+        self.db.execute("DELETE FROM service_pauses WHERE run=?", (key,))
         self.db.execute(
             "UPDATE service_runs SET state=?,result=?,due=?,updated=? WHERE id=?",
             (state, encode(result), due, self.clock(), key),
@@ -308,6 +310,14 @@ class Queue:
                 "UPDATE service_runs SET state='queued',due=? WHERE id=?", (self.clock(), key)
             )
             self.emit(key, "resumed", {})
+        elif action == "pause" and state == "running":
+            check(
+                json.loads(row["request"])["procedure"].startswith("workflow/")
+                and not row["cancel"],
+                "実行中の強制中断は Python ワークフロー専用です",
+            )
+            if self.db.execute("INSERT OR IGNORE INTO service_pauses VALUES(?)", (key,)).rowcount:
+                self.emit(key, "pause_requested", {})
         elif action == "pause":
             check(state in ("queued", "waiting"), "実行中は中断点を待ってください")
             self.move(

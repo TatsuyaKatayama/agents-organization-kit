@@ -76,6 +76,142 @@ class ServiceTests(OrganizationCase):
             time.sleep(0.15)
         self.fail(str(r))
 
+    def test_interrupt_python(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        marker = self.dir / "checkpoint"
+        (self.root / "workflows/interrupt.dependencies.yaml").write_text(
+            "children: [{name: review}]"
+        )
+        (self.root / "workflows/interrupt.py").write_text(
+            """
+import os
+import time
+
+async def run(ctx, task):
+    marker = ctx.workspace / 'checkpoint'
+    for i in range(2):
+        reply = await ctx.run('review',task)
+        ctx.review(reply['job'], True, 'checked')
+    if not marker.exists():
+        marker.write_text(str(os.getpid()))
+        time.sleep(30)
+    return str(os.getpid())
+""",
+            encoding="utf8",
+        )
+        from agokit.setup import SetupService
+
+        setup = SetupService(Organization.load(self.root))
+        plan = setup.plan()["candidate"]
+        setup.test(plan, "checker-local", "connect", None)
+        setup.apply(plan)
+        self.org = Organization.load(self.root)
+        daemon = self.run_cli("start")["service"]["pid"]
+        try:
+            self.file.write_text(
+                json.dumps(
+                    dict(
+                        self.spec,
+                        procedure="workflow/interrupt",
+                        inputs={"team": "demo", "task": "test"},
+                    )
+                )
+            )
+            self.run_cli("service", "submit", str(self.file))
+            until = time.monotonic() + 16
+            while not marker.exists() and time.monotonic() < until:
+                time.sleep(0.2)
+                run = self.run_cli("service", "show", "calc")
+                self.assertIn(run["state"], ("queued", "running"), run)
+            self.assertTrue(marker.is_file())
+            self.assertNotEqual(int(marker.read_text()), daemon)
+            self.run_cli("service", "pause", "calc")
+            held = self.wait("calc", "held")
+            self.assertEqual(held["result"]["reason"], "pause")
+            self.run_cli("service", "resume", "calc")
+            result = self.wait("calc", "held")["result"]
+            self.assertEqual(result["state"], "approval", result)
+            self.assertEqual(held["result"]["job"], result["job"])
+            self.assertNotEqual(result["response"], marker.read_text())
+            self.assertEqual(len(self.run_cli("job", "list")), 5)
+        finally:
+            self.run_cli("stop", "--wait", "4")
+
+    def test_interrupt_acp(self):
+        import sys
+
+        import yaml
+
+        from agokit.setup import SetupService
+        from examples import echo_acp
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        peer = self.root / "delayed.py"
+        peer.write_text(
+            Path(echo_acp.__file__)
+            .read_text(encoding="utf8")
+            .replace(
+                '            update(params["prompt"][0]["text"])',
+                """
+            text = params["prompt"][0]["text"]
+            if "simulate-external" in text:
+                marker = Path("external")
+                if not marker.exists():
+                    marker.write_text("1")
+                    for _ in range(100):
+                        if Path("again").exists():
+                            return
+                        __import__("time").sleep(0.1)
+                else:
+                    Path("again").write_text(text, encoding="utf8")
+            update(text)""",
+            ),
+            encoding="utf8",
+        )
+        (self.root / "runtimes/echo.yaml").write_text(
+            yaml.safe_dump(
+                {"protocol": "acp", "transport": "stdio", "command": [sys.executable, str(peer)]}
+            )
+        )
+        (self.root / "workflows/resend.py").write_text("""async def run(ctx, task):
+    result = await ctx.instruct("reviewer", task)
+    return result["response"]
+""")
+        setup = SetupService(Organization.load(self.root))
+        plan = setup.plan()["candidate"]
+        setup.test(plan, "checker-local", "connect", None)
+        setup.apply(plan)
+        self.run_cli("start")
+        try:
+            self.file.write_text(
+                json.dumps(
+                    dict(
+                        self.spec,
+                        procedure="workflow/resend",
+                        inputs={"team": "demo", "task": "simulate-external"},
+                    )
+                )
+            )
+            self.run_cli("service", "submit", str(self.file))
+            until = time.monotonic() + 15
+            while not (self.dir / "external").exists() and time.monotonic() < until:
+                time.sleep(0.2)
+            self.assertTrue((self.dir / "external").exists())
+            self.run_cli("service", "pause", "calc")
+            self.wait("calc", "held")
+            self.run_cli("service", "resume", "calc")
+            result = self.wait("calc", "held")["result"]
+            self.assertEqual(result["state"], "approval", result)
+            prompt = (self.dir / "again").read_text(encoding="utf8")
+            self.assertIn("外部操作の状況", prompt)
+            self.assertIn("simulate-external", prompt)
+            self.assertEqual(len(self.run_cli("budget", "show")["pending"]), 1)
+        finally:
+            self.run_cli("stop", "--wait", "4")
+
     def test_live(self):
         self.enable()
         one = self.run_cli("start")

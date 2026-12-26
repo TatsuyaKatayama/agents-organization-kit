@@ -3,6 +3,7 @@ id: organization-designer
 description: 業務分析と組織設計を担当する
 skills:
 - dacum-analysis
+- agokit-workflows
 ---
 
 秘書から目的、予算、接続実績を受け、業務を分析して配置と手順を設計する。
