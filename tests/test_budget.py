@@ -39,6 +39,20 @@ class BudgetCase(OrganizationCase):
     def reserve(self, key, n):
         return self.b.reserve(key, "shared", "test", {"cpu": n}, guaranteed={"cpu"})
 
+    def test_uncertain_advisory_consumption(self):
+        self.db.create_project("other")
+        for contract in ("unconfigured", "shared"):
+            if contract == "shared":
+                policy = self.define(soft=10)
+            self.b.reserve(contract, contract, "test", {"cpu": 1})
+            self.b.unknown(contract)
+            result = self.b.reserve(contract + "next", contract, "other", {"cpu": 1})
+            self.assertEqual(result["warnings"][0]["reason"], "unreconciled")
+            self.assertEqual(self.b.event(contract)["state"], "unknown")
+            with self.assertRaises(Denied):
+                self.b.reserve(contract, contract, "test", {"cpu": 1})
+        self.assertFalse(self.b.balance(policy)["frozen"])
+
     def test_strength_and_grant(self):
         p = self.define(soft=80, normal=100, hard=120)
         self.assertFalse(self.reserve("a", 80)["warnings"])

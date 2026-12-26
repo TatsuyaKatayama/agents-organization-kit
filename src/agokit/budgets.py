@@ -148,7 +148,7 @@ class BudgetManager:
             if not item:
                 continue
             if event["state"] in ("unknown", "breach"):
-                frozen = True
+                frozen = frozen or p["hard"] is not None or event["state"] == "breach"
             actual = json.loads(event["actual"] or "{}")
             charge = Decimal(
                 actual.get(p["unit"], item["reserved"] if event["state"] != "closed" else "0")
@@ -217,10 +217,16 @@ class BudgetManager:
 
     def forecast(self, contract, project, needs, *, guaranteed=(), at=None, planning=False):
         names(contract, project, *needs)
-        if self.db.execute(
-            "SELECT 1 FROM spending WHERE contract=? AND state IN ('unknown','breach')", (contract,)
-        ).fetchone():
-            raise OnHold("未照合の消費があるため契約を凍結中です。")
+        # Keep uncertainty visible without freezing unrelated advisory work.
+        pending = False
+        for event in self.db.execute(
+            "SELECT state,details FROM spending WHERE contract=? AND state IN ('unknown','breach')",
+            (contract,),
+        ):
+            limits = json.loads(event["details"])["limits"]
+            if event["state"] == "breach" or any("headroom" in v for v in limits.values()):
+                raise OnHold("厳守枠の消費が未照合のため契約を凍結中です。")
+            pending = True
         if not needs:
             raise ValueError("予算対象がありません。")
         at = at or now()
@@ -230,7 +236,7 @@ class BudgetManager:
         if plan and contract not in plan["contracts"]:
             raise OnHold("採用案の契約と異なります。")
         limits = {}
-        warnings = []
+        warnings = [{"contract": contract, "reason": "unreconciled"}] if pending else []
         holds = []
         for p in self.applicable(contract, project, needs, at):
             key = p["id"]
@@ -250,6 +256,8 @@ class BudgetManager:
             limits[str(key)] = {"reserved": needs[unit], "unit": unit, "grant": info["grant"]}
             if info["approved"] is not None:
                 limits[str(key)]["headroom"] = str(Decimal(info["approved"]) - projected)
+            if planning:
+                limits[str(key)].update(charged=str(own), hard=p["hard"] is not None)
             if info["frozen"]:
                 holds.append(f"枠{key} 未照合")
             if p["hard"] is not None:

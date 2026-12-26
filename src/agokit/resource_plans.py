@@ -80,15 +80,12 @@ def assess(ledger, project, design):
         )
         measured = set()
         for key, info in checked["limits"].items():
-            p = manager.policy(key)
-            unit = p["unit"]
+            unit = info["unit"]
             measured.add(unit)
-            if p["hard"] is not None:
+            if info["hard"]:
                 if requested[unit] > amount(allocation[unit]):
                     raise OnHold(f"{unit}の必要量が配分を超えます。")
-                if amount(allocation[unit]) < Decimal(
-                    manager.balance(key)["charged"].get(project, "0")
-                ):
+                if amount(allocation[unit]) < Decimal(info["charged"]):
                     raise OnHold("既消費・予約額を下回る配分です。")
                 shares[key] = info["reserved"]
         if set(allocation) - measured:
