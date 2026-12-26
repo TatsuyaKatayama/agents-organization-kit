@@ -2,13 +2,11 @@
 
 import asyncio
 import re
-import shlex
 import subprocess
-from pathlib import Path
 
 from acp.exceptions import RequestError
 
-from . import hosts, wsl
+from . import harness
 from .ledger import now
 from .metering import BeforeSend
 
@@ -34,25 +32,6 @@ def option(response):
     return fields[0] if fields else {}
 
 
-def kiro_catalog(target):
-    cmd = target.command
-    offset = 4 if not target.remote and wsl.distribution(cmd) else 0
-    if Path(cmd[offset]).name.lower() not in ("kiro-cli", "kiro-cli.exe") or cmd[
-        offset + 1 : offset + 2
-    ] != ["acp"]:
-        return []
-    args = [cmd[offset], "chat", "--list-models"]
-    if target.remote:
-        argv, _ = hosts.launch(target.remote, args, "probe")
-        argv[-1] = "exec " + shlex.join(args)
-    else:
-        argv = [*cmd[:offset], *args]
-    result = subprocess.run(
-        argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=True
-    )
-    return re.findall(r"(?m)^[ *]+([\w.:-]+)\s+[\d.]+x\s+credits\b", result.stdout.decode())
-
-
 async def select(conn, info, session, client, target, *, listing=False, requested=None):
     if not listing:
         requested = target.model
@@ -65,12 +44,9 @@ async def select(conn, info, session, client, target, *, listing=False, requeste
         if isinstance(v.get("value"), str)
     ]
     source = "acp" if field else None
-    meta = getattr(info.agent_capabilities, "field_meta", None)
-    kiro = meta.get("kiro") if isinstance(meta, dict) else None
-    shared = isinstance(kiro, dict) and kiro.get("sharedModelPicker") is True
-    if shared and (listing or requested is not None) and len(choices) < 2:
+    if harness.shared_picker(info) and (listing or requested is not None) and len(choices) < 2:
         try:
-            more = await asyncio.to_thread(kiro_catalog, target)
+            more = await asyncio.to_thread(harness.kiro_catalog, target)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ModelError("KASモデル候補の取得に失敗しました。") from exc
         if more:

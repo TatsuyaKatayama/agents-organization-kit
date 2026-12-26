@@ -136,7 +136,13 @@ class Deployment:
             "revision": hashlib.sha256(encoded).hexdigest(),
         }
 
+    @property
+    def native(self):
+        return (self.delivery or {}).get("harness")
+
     def prompt(self, task: str):
+        if self.native:
+            return task
         parts = [f"# 担当 {self.agent}\n{self.instructions}"]
         parts.extend(f"# 共有スキル {key}\n{body}" for key, body in self.skills.items())
         parts.append(f"# 今回の依頼\n{task}")

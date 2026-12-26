@@ -10,6 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
+def role_directory(workspace, key):
+    # Keep Windows paths short. The full manifest is always verified.
+    return workspace / ".agokit-roles" / key[:24]
+
+
 def check(folder, manifest):
     found = set()
     for path in folder.rglob("*"):
@@ -46,7 +51,7 @@ def receive(data):
     manifest = data["manifest"]
     for name in manifest:
         if not re.fullmatch(
-            r"(?:agents/[\w-]+\.md|skills/[\w-]+/SKILL\.md|(?:tools|environments)/[\w-]+\.yaml)",
+            r"(?:AGENTS\.md|\.kiro/agents/[\w-]+\.json|\.agents/skills/[\w-]+/SKILL\.md|agents/[\w-]+\.md|skills/[\w-]+/SKILL\.md|(?:tools|environments)/[\w-]+\.yaml)",
             name,
         ):
             raise ValueError("path")
@@ -64,6 +69,30 @@ def receive(data):
             check(staging, manifest)
             staging.rename(dest)
     check(dest, manifest)
+    if "workspace" in data:
+        workspace = Path(data["workspace"])
+        if (
+            not workspace.is_absolute()
+            or not workspace.is_dir()
+            or workspace.resolve() != workspace
+        ):
+            raise ValueError("workspace")
+        role = role_directory(workspace, key)
+        roles = role.parent
+        if roles.is_symlink() or role.is_symlink() or role.resolve() != role:
+            raise ValueError("role link")
+        if not role.exists():
+            roles.mkdir(mode=0o700, exist_ok=True)
+            with TemporaryDirectory(dir=roles) as tmp:
+                copy = Path(tmp) / "candidate"
+                shutil.copytree(dest, copy, symlinks=True)
+                check(copy, manifest)
+                try:
+                    copy.rename(role)
+                except OSError:
+                    if not role.is_dir():
+                        raise
+        check(role, manifest)
     return str(dest)
 
 

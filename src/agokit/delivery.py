@@ -9,7 +9,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import hosts, probes, receiver, wsl
+from . import harness, hosts, probes, receiver, wsl
 from .configuration import load_version, verify
 from .deployment import Deployment, definition
 from .execution import OnHold
@@ -22,7 +22,12 @@ from .runtime import DeploymentManager
 def describe(org, target, tools):
     if not isinstance(tools, list) or len(tools) != len({str(k) for k in tools}):
         raise ValueError("tools はツールIDのリストです。")
-    paths = [f"agents/{target.agent}.md", *(f"skills/{key}/SKILL.md" for key in target.skills)]
+    native = harness.kind(target.command)
+    paths = (
+        []
+        if native
+        else [f"agents/{target.agent}.md", *(f"skills/{key}/SKILL.md" for key in target.skills)]
+    )
     keys = [validate_id(key) for key in tools]
     if target.environment:
         paths.append("environments/" + target.environment["name"] + ".yaml")
@@ -56,14 +61,19 @@ def describe(org, target, tools):
             raise ValueError("配布定義のリンク・欠落を確認してください。")
         raw = path.read_bytes()
         manifest[name] = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
-    return {"manifest": manifest, "commands": commands}
+    result = {"manifest": manifest, "commands": commands}
+    if native:
+        result["harness"] = native
+        for name, raw in harness.files(org.root, target, native):
+            manifest[name] = {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+    return result
 
 
-def transfer(org, target, *, apply=False):
-    return _transfer(org, target, apply=apply, stage=False)
+def transfer(org, target, *, apply=False, workspace=None):
+    return _transfer(org, target, apply=apply, stage=False, workspace=workspace)
 
 
-def _transfer(org, target, *, apply, stage):
+def _transfer(org, target, *, apply, stage, workspace=None):
     if not target.delivery or not org.home:
         raise ValueError("delivery: true の保存済み構成が必要です。")
     verify(org.root, org.root.name)
@@ -72,9 +82,15 @@ def _transfer(org, target, *, apply, stage):
     if stage:
         data["stage"] = True
     if apply:
+        rendered = dict(harness.files(org.root, target, target.native)) if target.native else {}
         data["payload"] = {
-            k: base64.b64encode((org.root / k).read_bytes()).decode() for k in data["manifest"]
+            k: base64.b64encode(
+                rendered[k] if k in rendered else (org.root / k).read_bytes()
+            ).decode()
+            for k in data["manifest"]
         }
+    if workspace is not None:
+        data["workspace"] = str(workspace)
     cmd = target.command
     try:
         if not target.remote and not wsl.distribution(cmd):
@@ -185,11 +201,16 @@ def ensure(ledger, target, path=None):
     return row
 
 
-def preflight(org, target):
+def preflight(org, target, project=None):
     with read_only(org) as ledger:
         row = ensure(ledger, target)
     try:
-        path = transfer(org, target)
+        workspace = (
+            harness.project_path(target, org.workspace(project))
+            if target.native and project
+            else None
+        )
+        path = transfer(org, target, workspace=workspace)
         if path != row["path"] or probes.executable_hash(target) != row["binary"]:
             raise ValueError("配布先の実体が変わりました。")
     except (ValueError, OSError) as exc:
@@ -199,7 +220,7 @@ def preflight(org, target):
                 (type(exc).__name__, now(), target.name, row["generation"], row["at"]),
             )
         raise
-    return path
+    return path, workspace
 
 
 def standby(org, deployment):

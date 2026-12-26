@@ -12,7 +12,7 @@ from .deployment import Deployment
 from .execution import Access, OnHold
 from .intake import claim_file, recover
 from .ledger import connect, now, read_only
-from .operations import OperationService
+from .operations import OperationService, check_construction
 from .organization import Organization, initialize
 from .planning import canonical, fingerprint
 from .runtime import DeploymentManager
@@ -70,8 +70,11 @@ class SetupService:
         candidate, manifest, held = snapshot(self.org)
         digest = candidate.root.name
         targets = {}
+        native = {}
         for path in sorted((candidate.root / "deployments").glob("*.yaml")):
             target = Deployment.load(candidate, path.stem, resolve=False)
+            if target.native:
+                native[target.name] = fingerprint(target.delivery)
             targets[target.name] = {
                 "agent": target.agent,
                 "host": target.summary()["host"],
@@ -89,7 +92,11 @@ class SetupService:
                 raise ValueError("管理中の組織名を変更できません。")
             previous = hashes(files(load_version(self.org.base, row["config"]).root)) if row else {}
             revision = row["revision"] if row else 0
-            key = fingerprint([candidate.name, digest, revision])
+            # Never reuse pre-native setup receipts for a different rendered bundle.
+            identity = [candidate.name, digest, revision]
+            if native:
+                identity.append(native)
+            key = fingerprint(identity)
             diff = sorted(
                 k for k in previous.keys() | manifest.keys() if previous.get(k) != manifest.get(k)
             )
@@ -191,12 +198,15 @@ class SetupService:
         detail = None
         checking_delivery = bool(target.delivery)
         try:
+            options = {}
             if checking_delivery:
-                delivery.transfer(org, target)
+                path = delivery.transfer(org, target)
+                if target.native:
+                    options["asset_path"] = path
                 checking_delivery = False
             binary = probes.executable_hash(target)
             verify(org.root, plan["config"])
-            passed = asyncio.run(probes.probe(target, mode, mark_prompt))
+            passed = asyncio.run(probes.probe(target, mode, mark_prompt, **options))
             state = "passed" if passed else "failed"
             if not passed:
                 detail = "unexpected_response"
@@ -259,8 +269,6 @@ class SetupService:
             return self._apply_locked(key, owner)
 
     def _apply_locked(self, key, owner):
-        from .bootstrap import guard
-
         with read_only(self.org) as ledger:
             plan = _plan(ledger, key)
             if plan["approved"]:
@@ -268,7 +276,7 @@ class SetupService:
                     raise OnHold("旧版の適用には新たな候補の承認が必要です。")
                 return OperationService(ledger).status()
             _check_idle(ledger, plan)
-            guard(ledger, owner)
+            check_construction(ledger, owner)
             org = load_version(self.org.base, plan["config"])
             report = json.loads(plan["report"])
             tests = {name: _latest(ledger, key, name) for name in report["deployments"]}
@@ -290,7 +298,7 @@ class SetupService:
             prepared[name] = target
         with connect(org) as ledger:
             _check_idle(ledger, plan)
-            guard(ledger, owner)
+            check_construction(ledger, owner)
             verify(org.root, plan["config"])
             if _plan(ledger, key)["approved"]:
                 raise OnHold("適用済みです。")
