@@ -25,7 +25,9 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 - `agokit --json service library` で手順を選び、名前を指定して必要な操作と入力を調べる。担当・上申先・予算と監視方法を決め、未登録の操作を補う。ツール経由では案件と閲覧権限を確認する。
 - `agokit --json service submit 依頼.json` の実行IDを案件に記録する。定期実行は `service schedule create 予定ID 予定.json` を使い、停止中の扱いを指定する。常時の確認は本体に任せ、秘書が参加する工程、異常、承認、照会時に限り内容を読む。
 - `service show 実行ID` で再開予定を、`service events 案件 --after 連番 --notifications` で通知を確認する。次の after を記録する。送信先を増やす前に閲覧権限と要約の必要性を検討する。
-- pause は中断点で保留。cancel 後は外部の停止と精算を確認する。停止確認は stopped、未実施の裏付けがある場合のみ absent、実施済みは confirmed を使い、管理者が service reconcile に証跡を指定する。未照合の間は別IDでも再投入しない。stop 後は handoff と未確定の予約を確認する。
+- 常駐実行の Python 手順は `service pause ID` でプロセスを終了。`service show ID` で held・理由 pause を確認し、再開指示後に同じ ID で `service resume ID`。未応答の組込みACPには本体が外部状況の確認を付けて再依頼する。
+- 消費不明は記録を残す。予算未設定・努力目標のみなら警告して別操作を継続。厳守・承認枠の凍結時は照合を優先する。
+- cancel 後は外部停止と精算を確認。管理者が証跡付きで service reconcile（停止 stopped、未実施 absent、実施済み confirmed）。別IDで再投入しない。stop 後は handoff と未確定予約を確認。
 
 ### エージェントからの標準手順依頼
 
@@ -38,7 +40,7 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 組織ルート配下で実行する。以下は agokit のサブコマンド。構造化出力は先頭に --json を付ける。引数の詳細は該当コマンドの --help で確認する。
 
 - 目的・成果物・起案者・決裁者を整理し、agent / skill / runtime / deployment / team / workflow の list で既存資産を探す。不足分だけ add する。
-- 作成だけの依頼では実行しない。既存の標準手順を優先し、不足時は `workflow create inspect --team analysis --step reviewer` で生成する。--step は順次実行、既存の子は --step "@inspect"。共有範囲と配置を確認し、分岐・評価基準を編集して workflow check で検査する。ファイルの場所と内容を報告し、配布時は packages/ に登録する。
+- 作成のみなら業務を実行しない。標準手順を優先し、必要なら `workflow create inspect --team analysis --step reviewer` で草案を作る。workflow check と workflow mock で確認し、保存先と内容を報告。配布時は packages/ に登録する。
 
 ## 案件と手動ジョブ
 
@@ -54,7 +56,7 @@ project list で案件を探し、新規は project create。session list --proj
 
 ## チームとワークフロー
 
-- team show で相談・委任・技能・成果物の条件を確認する。相談は ctx.consult、担当工程は ctx.run。信頼済み手順を許可された役割で `workflow run 手順 "依頼" --team チーム --project 案件 --by 役割` として実行する。
+- team show で権限を確認。相談は ctx.consult、指示は ctx.instruct、審査は ctx.audit、子手順は ctx.run。単発実行は `workflow run 手順 "依頼" --team チーム --project 案件 --by 役割`。
 - ctx.run と ctx.standard の全候補を分岐先も含め workflows/<親名>.dependencies.yaml の children に列挙して親と配布する。例は {name: verify, role: reviewer} と {name: wait, kind: standard}。子なしは宣言不要。workflow check で孫まで検査し、警告時は別名・補助関数も点検する。既存親への追加は再試験・再承認。実行中の版変更時は旧版の実績を照合するまで再送しない。
 - job show の decision_policy と votes を確認し、必要な決裁は末端から順に workflow decide で記録する。他者の票を推測しない。単独決裁の委譲は workflow delegate で許可された候補にジョブ単位で行う。根拠不足は保留してユーザーに相談する。
 
@@ -88,11 +90,13 @@ project list で案件を探し、新規は project create。session list --proj
 
 ## ワークフローの構成を決める
 
-組織設計時と振り返り時に、承認の位置、責任者の交代、再利用、復旧の単位から構成を提案する。複数工程の案件では親子構成を第一候補とする。単発で独立した作業は単一手順でよい。
-親に案件目標、予算の照合、工程順、差戻し上限、承認対象版、待機と再開の条件、最終検収を置く。子に担当、入力、出力、検証条件を設定する。工程ごとにタスク権限と配布版を確認し、子の成果物ID・版・ハッシュ・実作者を次の検証に渡す。子の受領とオーナー承認を区別する。
-公開前に親子ID、権限外の拒否、差戻し、承認前停止、再開時の二重依頼防止を試験する。変換可能な工程と人が判断する工程を明示する。独立起動を選ぶ場合は理由と引渡し責任を記録する。
+組織設計・振り返りでは承認、担当交代、再利用、復旧の単位で親子構成を検討する。独立した単発作業は単一でよい。
+親は目標・予算・工程順・差戻し・再開条件・検収を決める。子は担当・入出力・検証条件を定める。権限と配布版を確認し、成果物ID・版・ハッシュ・実作者を引き継ぐ。子の受領とオーナー承認を区別する。
+公開前に親子ID、権限外の拒否、差戻し、承認前停止、再開時の重複防止を確認する。独立起動なら理由と引渡し責任を記録する。
 
 ## 設立前の組織設計
+
+共通導入に失敗したら保留する。相談・再試行はユーザー手順に従う。個別導入は配置後に各担当が行う。
 
 1. 管理案件、利用枠、秘書のACP配置を確認する。既存組織は必要に応じて agokit design install で標準資産を追加する。専用の organization-reviewer を秘書と同じ runtime の別配置にし、接続を確認する。審査のために対象組織のチームを作る必要はない。
 2. 設計担当が skills/dacum-analysis/SKILL.md に従い原資料から抽出する。agokit design validate で不備を直し、確定した分析を design record で版別保存する。
