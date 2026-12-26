@@ -55,6 +55,55 @@ class StandardOverrides(OrganizationCase):
         self.file.unlink()
         self.assertEqual(self.execute(self.org)["state"], "held")
 
+    def test_service_sequence_uses_configured_child(self):
+        from agokit.ledger import connect
+        from agokit.operations import OperationService
+        from agokit.service_queue import Queue
+        from agokit.service_runtime import execute
+
+        self.run_cli("project", "create", "demo")
+        fixed = snapshot(self.org)[0]
+        with connect(fixed) as db:
+            operations = OperationService(db)
+            operations.configure(fixed.root.name)
+            operations.start()
+            queue = Queue(db)
+            queue.enqueue(
+                {
+                    "id": "composed",
+                    "project": "demo",
+                    "schema": 1,
+                    "procedure": "standard/sequence",
+                    "inputs": {
+                        "steps": [
+                            {
+                                "name": "consult",
+                                "version": "1",
+                                "inputs": {"role": "reviewer", "question": "child"},
+                            }
+                        ]
+                    },
+                }
+            )
+            row = queue.get("composed")
+        self.file.write_text("async def run(ctx): return {}")
+        result = asyncio.run(execute(fixed, row))
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(result["output"]["answer"]["response"], "user child")
+
+    def test_reused_library_checks_organization_sources(self):
+        lib = WorkflowLibrary(
+            self.root / "runs",
+            org=self.org,
+            actor="worker",
+            authorize=lambda *args: True,
+            operations={},
+        )
+        inputs = {"role": "reviewer", "question": "a"}
+        self.assertEqual(asyncio.run(lib.run("case", "consult", inputs))["state"], "completed")
+        self.file.write_text("async def run(ctx): return {}")
+        self.assertEqual(asyncio.run(lib.run("case", "consult", inputs))["state"], "held")
+
     def test_discovery_mock_and_denial_never_execute(self):
         self.file.write_text("open('marker','w').close()")
         self.run_cli(

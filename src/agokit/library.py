@@ -216,6 +216,7 @@ class WorkflowLibrary:
         clock=time.time,
         org=None,
     ):
+        self.org = org
         self.sources = overrides(org)
         self.release = library_version(self.sources)
         self.actor = field({"actor": actor}, "actor")
@@ -241,6 +242,10 @@ class WorkflowLibrary:
             raise ValueError("実行IDが不正です")
         try:
             dependencies(name, inputs, version)
+            require(
+                self.release == library_version(overrides(self.org)),
+                "実行主体・入力・定義版の不一致",
+            )
             with self.store.exclusive(key):
                 return await self._run(key, None, name, json.loads(encode(inputs)), version)
         except (OnHold, Denied) as exc:
