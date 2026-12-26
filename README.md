@@ -6,6 +6,10 @@ agokit は、複数の AI エージェントに役割を割り当て、チーム
 
 [機能カタログ](docs/機能カタログ.md) · [CLI 操作例集](docs/CLI操作例.md) · [ワークフロー構築ガイド](docs/ワークフロー構築ガイド.md) · [設計書](docs/設計書.md) · [RTM](docs/RTM.md)
 
+## 経済組織論を活かした組織設計
+
+DACUM を参考に、仕事をタスクに分け、必要な能力と達成基準を整理します。次に Mintzberg の9つの設計パラメータを使い、誰が何を担当し、どこまで判断し、どう連携するかを[設計案ごとに比較](docs/設計書.md#organization-tools)します。採用前には、別の担当者がスターモデルの観点から、組織の目標と役割・業務手順・評価・人材の整合性を確認します。
+
 ## 開発版をインストールする
 
 以下は `develop` 向けです。Python 3.11 以上と Git を使います。v0.1.0 は [リリースノート](CHANGELOG.md) と [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0) を参照してください。
