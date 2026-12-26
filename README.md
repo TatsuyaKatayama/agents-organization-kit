@@ -1,21 +1,23 @@
 # Agents Organization Kit（agokit）
 
-agokit は、複数の AI エージェントに役割を割り当て、チームの仕事を Python で組み立てる CLI です。管理 PC からローカル・WSL・SSH 接続先の担当者へ ACP（Agent Client Protocol）で依頼し、案件ごとに進捗・成果物・消費資源を管理します。
+agokit は、複数のマシンや異なるハーネスで動く AI エージェントに役割を割り当て、チームの仕事を Python で組み立てる CLI です。管理 PC からローカル・WSL・SSH 接続先の担当者へ ACP（Agent Client Protocol）で依頼し、案件ごとに進捗・成果物・消費資源を管理します。
 
 例えば「設計担当に原案を依頼し、監査で指摘があれば修正する」という手順を登録できます。相談・指示・審査・会議は標準手順を使い、何回修正するか、誰に相談するかは組織ごとに決めます。
 
-[機能カタログ](docs/機能カタログ.md) · [CLI 操作例集](docs/CLI操作例.md) · [ワークフロー構築ガイド](docs/ワークフロー構築ガイド.md) · [設計書](docs/設計書.md) · [RTM](docs/RTM.md)
+[ドキュメント案内](docs/README.md) · [基本設計](docs/architecture/設計原則.md) · [機能カタログ](docs/reference/機能カタログ.md) · [CLI 操作例集](docs/manual/CLI操作例.md) · [ワークフロー構築](docs/manual/ワークフロー構築.md) · [RTM](docs/RTM.md)
+
+> **試用時の注意**　この版はACPの権限要求に `allow_once` がある場合、該当セッションで毎回自動許可します。[動作条件](docs/design/ACP通信/README.md)を確認し、信頼できる隔離環境で試してください。
 
 ## 経済組織論を活かした組織設計
 
-DACUM を参考に、仕事をタスクに分け、必要な能力と達成基準を整理します。次に Mintzberg の9つの設計パラメータを使い、誰が何を担当し、どこまで判断し、どう連携するかを[設計案ごとに比較](docs/設計書.md#organization-tools)します。採用前には、別の担当者がスターモデルの観点から、組織の目標と役割・業務手順・評価・人材の整合性を確認します。
+DACUM を参考に、仕事をタスクに分け、必要な能力と達成基準を整理します。次に Mintzberg の9つの設計パラメータを使い、誰が何を担当し、どこまで判断し、どう連携するかを[設計案ごとに比較](docs/design/組織設計/README.md)します。独立レビューを使う場合は、別の担当者がスターモデルの観点から、組織の目標と役割・業務手順・評価・人材の整合性を確認します。
 
 ## 開発版をインストールする
 
-以下は `develop` 向けです。Python 3.11 以上と Git を使います。v0.1.0 は [リリースノート](CHANGELOG.md) と [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0) を参照してください。
+以下は `release/v0.2.0` の試用手順です。Python 3.11 以上と Git を使います。v0.1.0 は [リリースノート](CHANGELOG.md) と [配布ファイル](https://github.com/TatsuyaKatayama/agents-organization-kit/releases/tag/v0.1.0) を参照してください。
 
 ```sh
-git clone --branch develop https://github.com/TatsuyaKatayama/agents-organization-kit.git
+git clone --branch release/v0.2.0 https://github.com/TatsuyaKatayama/agents-organization-kit.git
 cd agents-organization-kit
 ```
 
@@ -58,9 +60,9 @@ agokit job list --project demo
 ## 実際の組織を運用する
 
 1. **初期構築**　管理 PC で `agokit setup ../MyOrg` を実行します。秘書・組織設計担当・組織レビュワーの定義が用意されます。担当者との通信には認証済みの ACP 対応ハーネスが必要です。
-2. **組織設計**　[初期構築の手順](docs/初期構築の責務分担.md)で接続と共通環境を確認し、目的・予算・役割・決裁権・業務手順を設計します。[独立審査](docs/組織設計の知識体系と標準レビューの詳細設計.md)を経て採用する版を決めます。
-3. **配置**　[遠隔初期構築の利用手順](docs/遠隔初期構築の利用手順.md)に沿って定義・スキルを配置し、個別ツールを準備します。接続試験を済ませ、承認した構成を適用します。
-4. **起動と委託**　組織ディレクトリで `agokit start` を実行します。`agokit service submit 依頼.json` で常駐サービスへ委託し、`agokit service show 実行ID` で状態を確認します。[依頼の例](docs/常駐実行基盤の詳細設計.md#運用例)
+2. **組織設計**　[初期構築の手順](docs/manual/初期セットアップ.md)で接続と共通環境を確認し、目的・予算・役割・決裁権・業務手順を設計します。[独立審査](docs/manual/組織設計.md)を経て採用する版を決めます。
+3. **配置**　[遠隔初期構築の利用手順](docs/manual/遠隔初期構築の利用手順.md)に沿って定義・スキルを配置し、個別ツールを準備します。接続試験を済ませ、承認した構成を適用します。
+4. **起動と委託**　組織ディレクトリで `agokit start` を実行します。`agokit service submit 依頼.json` で常駐サービスへ委託し、`agokit service show 実行ID` で状態を確認します。[依頼の例](docs/manual/業務運用.md#依頼例)
 5. **終了**　`agokit status` で未完了の処理と受付世代を確認し、`agokit stop --generation 受付世代 --wait 10` で受付を終了します。
 
 ### 中断と再開
@@ -73,7 +75,7 @@ agokit job list --project demo
 
 組織の定義は `agents/`、`skills/`、`teams/`、`workflows/` などに置きます。リポジトリ直下の `user/` は本体 Git の対象外です。実行履歴の `.agokit/` と案件ファイルの `workspaces/` は別途バックアップしてください。台帳は平文なので認証情報を記録しないでください。
 
-[消費資源管理](docs/消費資源管理の詳細設計.md)では、消費量が不明な場合も記録を残します。予算未設定・努力目標のみの場合は警告して別操作を続けられます。厳守枠の未照合や違反がある契約は照合まで停止します。
+[消費資源管理](docs/design/資源管理/README.md)では、消費量が不明な場合も記録を残します。予算未設定・努力目標のみの場合は警告して別操作を続けられます。厳守枠の未照合や違反がある契約は照合まで停止します。
 
 ## 開発
 

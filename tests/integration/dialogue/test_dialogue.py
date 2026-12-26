@@ -50,7 +50,7 @@ class DialogueTest(OrganizationCase):
 
     def compile_route(self):
         path = self.root / "route.yaml"
-        shutil.copyfile(HERE.parents[2] / "docs/workflow-generated.yaml", path)
+        shutil.copyfile(HERE.parents[2] / "docs/examples/workflow-generated.yaml", path)
         args = ["assess", "--source", str(path), "--team", "pair"]
         generated = self.run_cli("workflow", "generate", *args)
         self.assertEqual(self.run_cli("job", "list"), [])

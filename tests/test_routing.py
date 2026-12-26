@@ -6,7 +6,9 @@ from pathlib import Path
 from agokit.execution import OnHold
 from agokit.routing import RouteEngine
 
-SOURCE = (Path(__file__).parents[1] / "docs/workflow-example.yaml").read_text(encoding="utf8")
+SOURCE = (Path(__file__).parents[1] / "docs/examples/workflow-example.yaml").read_text(
+    encoding="utf8"
+)
 ROLES = {"developer", "architect", "lead", "owner"}
 
 
