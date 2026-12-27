@@ -13,6 +13,10 @@ class Denied(ValueError):
     """Explicit prohibition. An approval cannot release it."""
 
 
+class ContactDenied(Denied):
+    """Team coordination explicitly refused a contact before transport."""
+
+
 def require(check, actor, operation, scope):
     verdict = check(actor, operation, scope) if check else None
     if isinstance(verdict, PermissionResult):

@@ -11,7 +11,7 @@ from types import MappingProxyType
 
 from . import conversation, dialogue
 from .execution import OnHold
-from .mediation import Denied
+from .mediation import ContactDenied, Denied
 from .run_store import FINAL, RunStore, Unknown, digest, encode
 
 Operation = Callable[[dict, str], Awaitable[dict]]
@@ -290,7 +290,12 @@ class WorkflowLibrary:
             conversation.workflow(
                 self.journal,
                 "finish",
-                state=result["state"],
+                state="denied" if result.get("dispatch") == "denied" else result["state"],
+                **(
+                    {"sent": False, "reason": result["reason"]}
+                    if result.get("dispatch") == "denied"
+                    else {}
+                ),
                 branch=branch if isinstance(branch, str) else None,
             )
             return result
@@ -310,6 +315,8 @@ class WorkflowLibrary:
             result = {"state": "unknown", "step": str(exc)}
         except (OnHold, OSError) as exc:
             result = {"state": "held", "reason": str(exc)}
+        except ContactDenied as exc:
+            result = {"state": "failed", "reason": str(exc), "dispatch": "denied"}
         except (Denied, ValueError, TypeError, KeyError, AttributeError) as exc:
             result = {"state": "failed", "reason": str(exc)}
         if "run" in result and result["run"] != key:
