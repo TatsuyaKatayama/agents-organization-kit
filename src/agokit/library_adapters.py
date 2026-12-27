@@ -8,7 +8,7 @@ from .budgets import BudgetManager, amount, now
 from .execution import OnHold
 from .ledger import connect
 from .library import WorkflowLibrary, digest, require
-from .mediation import Denied
+from .mediation import ContactDenied, Denied
 from .mediation import require as permission
 
 RESUME_PROMPT = (
@@ -48,6 +48,9 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                     check=check,
                     **(transport or {}),
                 )
+            except ContactDenied as exc:
+                lib.dispatch_error = exc
+                raise
             except Exception as exc:
                 lib.dispatch_error = exc
                 raise RuntimeError("ACPの状況を確認してください") from exc

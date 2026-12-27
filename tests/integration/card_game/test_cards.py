@@ -113,6 +113,14 @@ class CardTests(unittest.TestCase):
         self.assertEqual([r["state"] for r in rows], ["failed", "failed"])
         self.assertTrue(all(s["closed_at"] for s in sessions))
         self.assertEqual(report(self.org)["turn_count"], 0)
+        from agokit.conversation import history
+
+        events = history(self.org, "peer", body=True)
+        self.assertFalse(any(e["kind"] == "request" for e in events))
+        denial = next(e for e in events if e.get("state") == "denied")
+        self.assertFalse(denial["sent"])
+        self.assertIn("consult", denial["reason"])
+        self.assertNotIn("body", denial)
 
     def test_procedure_and_tool_restrictions(self):
         deal(self.org, "case", CARDS)

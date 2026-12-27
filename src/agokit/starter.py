@@ -5,6 +5,28 @@ from difflib import unified_diff
 from importlib.resources import files
 from pathlib import PurePosixPath
 
+GUIDE_DIR = "skills/agokit-management/references/"
+
+
+def guide_sources():
+    manifest = json.loads(
+        (files("agokit") / "templates" / "initial.json").read_text(encoding="utf8")
+    )
+    return {
+        PurePosixPath(path).stem: source
+        for path, source in manifest.items()
+        if path.startswith(GUIDE_DIR)
+    }
+
+
+def guide_paths(root, target):
+    """Only ship known reference names belonging to the selected management skill."""
+    if "agokit-management" in target.skills:
+        for name in guide_sources():
+            path = GUIDE_DIR + name + ".md"
+            if (root / path).is_file():
+                yield path
+
 
 def install_files(root):
     root = root.resolve()

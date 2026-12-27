@@ -24,8 +24,33 @@ EXAMPLES = {
 }
 
 
+CONTEXT = {
+    "workspace": {
+        "purpose": "作業場所 パス",
+        "example": 'ctx.workspace / "outline.json"',
+        "returns": "pathlib.Path 属性。呼出し不可",
+        "failure": "未作成のファイルは読み取れない",
+    },
+    "run": {
+        "purpose": "子手順の実行",
+        "example": 'await ctx.run("verify", task)',
+        "inputs": ["name: str", "task: str"],
+        "returns": "dict。state を確認し、完了時に response を参照",
+        "failure": "依存未宣言や委任権限不足は実行不可。待機時は子の状態を確認",
+    },
+}
+TYPES = {
+    "consult": "role: str, question: str → dict (response: str)",
+    "instruction": "recipient: str, instruction: str → dict (response: str)",
+    "review": "author: str, reviewer: str, artifact: str, conditions: list[str] → dict (review.checks: dict[str, str])",
+    "meeting": "chair: str, members: list[str], topic: str, recorder: str → dict (minutes.text: str)",
+}
+
+
 def parts(org, query="", detail=None):
     if detail:
+        if detail in CONTEXT:
+            return {"name": detail, "source": "context", **CONTEXT[detail]}
         if detail == "review-organization":
             return {
                 "name": detail,
@@ -44,7 +69,13 @@ def parts(org, query="", detail=None):
         }
         if detail in EXAMPLES:
             example, fields = EXAMPLES[detail]
-            return {**data, "example": "await " + example, "returns": fields}
+            return {
+                **data,
+                "example": "await " + example,
+                "returns": fields,
+                "types": TYPES[detail],
+                "failure": "未完了は保留または例外。権限拒否時は再送しない",
+            }
         return {
             **data,
             "example": f'await ctx.standard("step", "{detail}", inputs, operations=ops, authorize=policy)',
@@ -52,7 +83,12 @@ def parts(org, query="", detail=None):
             "returns": "state run",
             "dependency": detail,
         }
-    return {k: PURPOSES[k] for k in CONTRACTS if query.lower() in k + " " + PURPOSES[k]}
+    found = {k: PURPOSES[k] for k in CONTRACTS if query.lower() in k + " " + PURPOSES[k]}
+    if query:
+        found.update(
+            {k: v["purpose"] for k, v in CONTEXT.items() if query.lower() in k + " " + v["purpose"]}
+        )
+    return found
 
 
 # No imports, unbounded loops, object traversal, decorators or arbitrary calls.

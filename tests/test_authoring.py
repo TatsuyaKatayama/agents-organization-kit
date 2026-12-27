@@ -7,6 +7,38 @@ ECHO = Path(__file__).resolve().parents[1] / "examples/echo_acp.py"
 
 
 class AuthoringTest(OrganizationCase):
+    def test_management_guide_selects_one_topic(self):
+        from agokit.starter import GUIDE_DIR, guide_sources
+
+        basic = self.run_cli("guide")["instructions"]
+        self.assertLessEqual(len(basic), 2000)
+        self.assertNotIn("outline.json", basic)
+        self.assertNotIn("initial_roles.yaml", basic)
+        for topic in guide_sources():
+            self.assertIn("| " + topic + " |", basic)
+            section = self.run_cli("guide", topic)["instructions"]
+            self.assertEqual(section, Path(GUIDE_DIR + topic + ".md").read_text(encoding="utf8"))
+        self.run_cli("guide", "../secretary", error=True)
+
+    def test_secretary_guides(self):
+        import json
+
+        guide = Path("skills/dacum-analysis/SKILL.md").read_text(encoding="utf8")
+        example = guide.split("```json")[1].split("```")[0]
+        Path("example.json").write_text(json.dumps(json.loads(example)), encoding="utf8")
+        self.assertTrue(self.run_cli("design", "validate", "example.json")["ok"])
+        self.assertIn("workspace", self.run_cli("workflow", "parts", "作業場所"))
+        for name, expected in [
+            ("workspace", "ctx.workspace /"),
+            ("run", "ctx.run"),
+            ("consult", "response: str"),
+            ("instruction", "response: str"),
+            ("review", "review.checks: dict"),
+        ]:
+            detail = self.run_cli("workflow", "parts", "--detail", name)
+            self.assertIn(expected, str(detail))
+            self.assertTrue(detail["failure"])
+
     def test_compose_and_mock(self):
         from agokit.service_runtime import CONTRACTS
         from examples.add_echo import add_echo

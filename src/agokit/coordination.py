@@ -5,6 +5,7 @@ from pathlib import PurePosixPath
 
 from .deployment import skill_texts
 from .ledger import connect
+from .mediation import ContactDenied
 from .organization import validate_id
 from .reconciliation import has_unresolved_effects, reconcile_job_call
 
@@ -72,7 +73,7 @@ def validate(org, team):
 def allow(team, key, actor, target):
     mapping = team.coordination.get(key)
     if mapping is not None and target not in mapping.get(actor, []):
-        raise ValueError(f"{actor} → {target} は {key} で許可されていません。")
+        raise ContactDenied(f"{actor} → {target} は {key} で許可されていません。")
 
 
 def snapshot(db, team, job):

@@ -28,6 +28,10 @@ def describe(org, target, tools):
         if native
         else [f"agents/{target.agent}.md", *(f"skills/{key}/SKILL.md" for key in target.skills)]
     )
+    if not native:
+        from .starter import guide_paths
+
+        paths.extend(guide_paths(org.root, target))
     keys = [validate_id(key) for key in tools]
     if target.environment:
         paths.append("environments/" + target.environment["name"] + ".yaml")
