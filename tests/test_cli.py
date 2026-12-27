@@ -62,7 +62,7 @@ class CliTest(OrganizationCase):
         self.assertEqual(
             status["agents"],
             {
-                "secretary": ["agokit-management"],
+                "secretary": ["agokit-management", "agokit-workflows", "dacum-analysis"],
                 "organization-reviewer": ["star-model-review"],
                 "organization-designer": ["dacum-analysis", "agokit-workflows"],
             },

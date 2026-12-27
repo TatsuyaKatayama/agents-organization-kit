@@ -5,7 +5,7 @@ description: agokit CLI で組織、案件、セッション、ジョブを確�
 
 # 案件の記録手順
 
-手順作成は組織設計担当の agokit-workflows に委ねる。秘書が調べる場合も `workflow parts 目的` で候補を絞る。
+手順は秘書が agokit-workflows を使って作る。 `workflow parts 目的` で候補を絞る。
 
 ## 業務の開始と終了
 
@@ -96,10 +96,12 @@ project list で案件を探し、新規は project create。session list --proj
 
 ## 設立前の組織設計
 
-共通導入に失敗したら保留する。相談・再試行はユーザー手順に従う。個別導入は配置後に各担当が行う。
+1. 秘書が成果・予算・担当・相談先・提出先を決める。必要な観点だけ agokit design knowledge --index で探す。業務分析は dacum-analysis と design validate を使う。複雑な場合は organization-designer に相談する。
+2. 最初の業務に必要な手順だけ標準資産で組み立てる。後続の実装手順の完成を概要設計の開始条件にしない。合意済みの承認や保留を飛ばさない。
+3. 独立審査を選んだ場合は workflows/initial_roles.yaml を確認。専用の organization-reviewer と提出用秘書は同じ runtime の別配置にする。設計者も分ける。隔離環境で得た必要な証拠を添え、design review-organization に --designer、--expected-version、--expected-sha256 を渡す。held は原因を照合し、owner_pending で同じ版のオーナー承認を得る。
 
-1. 管理案件、利用枠、秘書のACP配置を確認する。既存組織は必要に応じて agokit design install で標準資産を追加する。専用の organization-reviewer を秘書と同じ runtime の別配置にし、接続を確認する。審査のために対象組織のチームを作る必要はない。
-2. 設計担当が skills/dacum-analysis/SKILL.md に従い原資料から抽出する。agokit design validate で不備を直し、確定した分析を design record で版別保存する。
-3. 設計担当が agokit design knowledge --index で設計9項目と調整6手段を確認し、必要なIDだけ詳細を取得して、出典と適用例を区別する。各案で選択理由、代替案、保留条件を残す。公開済みなら search_docs、search_capabilities、inspect_capability で既存の手順と利用条件を確認する。未公開の機能を実行できると推定しない。
-4. 設計案を固定して agokit design review-organization に --designer、--expected-version、--expected-sha256 とともに渡す。指摘は秘書が回収し、改版と差分・影響を前回の依頼IDに結び付けて再審査する。不明時はジョブを照合し、無条件で再送しない。
-5. owner_pending になった版とハッシュ、審査根拠をオーナーに提示する。承認証跡を照合してから配置する。設計変更時は再審査する。
+## 配置後の確認
+
+- 管理構成は必要な配置の配布・接続試験・構成適用を経て起動。個別ツールは配置後に各担当が準備する。共通導入の失敗は報告する。
+- 各担当に役割、指示元、相談先、使えるスキル・ツール、提出先をまとめて確認する。必要な読取・提出は配置先で無害なサンプルを使い実測する。矛盾は定義・スキル・配置を見直す。
+- team の delegate・consult は依頼経路、ACP の allow_once は当該操作への一回許可（試用版は自動選択）、ファイル操作の可否は実行先のOS権限にも従う。モデル照会の成功では業務場所の権限を確認できない。
