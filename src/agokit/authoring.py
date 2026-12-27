@@ -228,19 +228,25 @@ def workflow_create(org, name, team, steps):
     return result
 
 
-def guide(org):
+def guide(org, topic=None):
+    from .starter import guide_sources
+
+    name = "management.md"
+    if topic:
+        sources = guide_sources()
+        if topic not in sources:
+            raise ValueError("項目名を指定してください " + " ".join(sources))
+        name = sources[topic]
     return {
         "skill": "agokit-management",
-        "instructions": (files("agokit") / "templates" / "management.md").read_text(
-            encoding="utf-8"
-        ),
+        "instructions": (files("agokit") / "templates" / name).read_text(encoding="utf-8"),
     }
 
 
 def register(commands, targets, teams, flows):
-    commands.add_parser("guide", help="現行版の秘書用手順を表示").set_defaults(
-        action="extension", handler=guide
-    )
+    guidance = commands.add_parser("guide", help="現行版の秘書用手順を項目別に表示")
+    guidance.add_argument("topic", nargs="?", help="省略時は基本手順と項目名一覧")
+    guidance.set_defaults(action="extension", handler=guide)
     agents = commands.add_parser("agent", help="担当者の管理").add_subparsers(required=True)
     runtimes = commands.add_parser("runtime", help="実行基盤の登録").add_subparsers(required=True)
 

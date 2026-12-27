@@ -51,7 +51,7 @@ def receive(data):
     manifest = data["manifest"]
     for name in manifest:
         if not re.fullmatch(
-            r"(?:AGENTS\.md|\.kiro/agents/[\w-]+\.json|\.agents/skills/[\w-]+/SKILL\.md|agents/[\w-]+\.md|skills/[\w-]+/SKILL\.md|(?:tools|environments)/[\w-]+\.yaml)",
+            r"(?:AGENTS\.md|\.kiro/agents/[\w-]+\.json|\.agents/skills/[\w-]+/SKILL\.md|agents/[\w-]+\.md|skills/[\w-]+/SKILL\.md|(?:\.agents/)?skills/agokit-management/references/[a-z]+\.md|(?:tools|environments)/[\w-]+\.yaml)",
             name,
         ):
             raise ValueError("path")

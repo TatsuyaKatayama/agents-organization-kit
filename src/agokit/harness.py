@@ -71,6 +71,13 @@ def files(root, target, native):
             "resources": ["skill://" + key for key in target.skills],
         }
         yield f".kiro/agents/{role}.json", json.dumps(config, ensure_ascii=False).encode()
+    from .starter import guide_paths
+
+    for name in guide_paths(root, target):
+        path = root / name
+        if path.resolve() != path:
+            raise ValueError("管理手順のリンク先を確認してください。")
+        yield ".agents/" + name, path.read_bytes()
     for key, body in target.skills.items():
         source = root / "skills" / key / "SKILL.md"
         if source.resolve() != source:

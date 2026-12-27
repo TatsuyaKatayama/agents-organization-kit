@@ -22,6 +22,29 @@ class NativeTest(OrganizationCase):
         with Path("deployments/checker-local.yaml").open("a") as definition:
             definition.write("delivery: true\n")
 
+    def test_management_references_are_files_only(self):
+        from agokit.starter import GUIDE_DIR, guide_sources
+
+        path = Path("deployments/checker-local.yaml")
+        path.write_text(path.read_text().replace("agent: checker", "agent: secretary"))
+        org = Organization.load(self.root)
+        target = Deployment.load(org, self.name)
+        self.assertEqual(list(target.skills), ["agokit-management"])
+        self.assertLess(len(target.prompt("hello")), 2500)
+        self.assertNotIn("outline.json", target.prompt("hello"))
+        for native in (None, "codex", "kiro"):
+            with self.subTest(native=native), patch("agokit.harness.kind", return_value=native):
+                key = self.run_cli("setup")["candidate"]
+                deployed = self.run_cli(
+                    "deployment", "distribute", self.name, "--candidate", key, "--apply"
+                )
+                dest = Path(deployed["path"])
+                if native:
+                    dest = dest / ".agents"
+                for topic in guide_sources():
+                    name = GUIDE_DIR + topic + ".md"
+                    self.assertEqual((dest / name).read_bytes(), Path(name).read_bytes())
+
     def test_recognition(self):
         self.assertEqual(
             harness.kind(

@@ -7,5 +7,14 @@
   "skills/dacum-analysis/SKILL.md": "dacum-analysis.md",
   "skills/star-model-review/SKILL.md": "star-model-review.md",
   "workflows/initial_setup.py": "initial_setup.py",
-  "workflows/initial_roles.yaml": "initial_roles.yaml"
+  "workflows/initial_roles.yaml": "initial_roles.yaml",
+  "skills/agokit-management/references/service.md": "guide-service.md",
+  "skills/agokit-management/references/jobs.md": "guide-jobs.md",
+  "skills/agokit-management/references/team.md": "guide-team.md",
+  "skills/agokit-management/references/quality.md": "guide-quality.md",
+  "skills/agokit-management/references/deploy.md": "guide-deploy.md",
+  "skills/agokit-management/references/improve.md": "guide-improve.md",
+  "skills/agokit-management/references/design.md": "guide-design.md",
+  "skills/agokit-management/references/workflow.md": "workflow-authoring.md",
+  "skills/agokit-management/references/dacum.md": "dacum-analysis.md"
 }

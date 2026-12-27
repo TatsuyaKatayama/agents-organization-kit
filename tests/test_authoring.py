@@ -7,6 +7,19 @@ ECHO = Path(__file__).resolve().parents[1] / "examples/echo_acp.py"
 
 
 class AuthoringTest(OrganizationCase):
+    def test_management_guide_selects_one_topic(self):
+        from agokit.starter import GUIDE_DIR, guide_sources
+
+        basic = self.run_cli("guide")["instructions"]
+        self.assertLessEqual(len(basic), 2000)
+        self.assertNotIn("outline.json", basic)
+        self.assertNotIn("initial_roles.yaml", basic)
+        for topic in guide_sources():
+            self.assertIn("| " + topic + " |", basic)
+            section = self.run_cli("guide", topic)["instructions"]
+            self.assertEqual(section, Path(GUIDE_DIR + topic + ".md").read_text(encoding="utf8"))
+        self.run_cli("guide", "../secretary", error=True)
+
     def test_secretary_guides(self):
         import json
 
