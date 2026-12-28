@@ -333,7 +333,7 @@ agokit runtime add local --command codex-acp
 agokit deployment add checker-local --agent checker --runtime local
 agokit team add analysis --member reviewer=checker-local --proposer secretary --proposer reviewer
 agokit workflow create inspect --team analysis --step reviewer
-agokit workflow check inspect
+agokit workflow mock inspect --team analysis --draft
 ```
 
 `--command` の後ろは実行ファイルと引数です。実際の導入先に合わせてください。
