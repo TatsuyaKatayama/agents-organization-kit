@@ -4,8 +4,6 @@ import json
 import secrets
 from pathlib import Path, PurePosixPath
 
-from .organization import validate_id
-
 
 def _path(root, name):
     rel = PurePosixPath(name)
@@ -25,6 +23,8 @@ def _path(root, name):
 
 
 async def workspace_trial(cwd, request, inputs, output, trial, actor):
+    from .organization import validate_id
+
     def hold(reason):
         return {"decision": "hold", "reason": reason}
 
@@ -93,3 +93,33 @@ async def workspace_trial(cwd, request, inputs, output, trial, actor):
         return hold(phase + "_denied")
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError):
         return hold(phase + "_unconfirmed")
+
+
+def sample(root, key, submit, expected=None):
+    """One-turn trial shared by local, mounted and SSH workspaces."""
+    if not key.isalnum() or not root.is_dir() or root.resolve() != root:
+        raise ValueError("workspace")
+    folder = _path(root, ".agokit-trials/" + key)
+    req = _path(folder, "input.txt")
+    dest = _path(folder, "receipt.txt")
+    if expected is None:
+        folder.mkdir(parents=True, exist_ok=False)
+        token = secrets.token_hex(12)
+        with req.open("xb") as f:
+            f.write(token.encode())
+        return token
+    for p in [req, dest] if submit else [req]:
+        if (
+            not p.is_file()
+            or p.stat().st_nlink != 1
+            or p.stat().st_size > 26
+            or p.read_bytes().rstrip(b"\r\n") != expected.encode()
+        ):
+            return False
+    return True
+
+
+if __name__ == "__main__":
+    import sys
+
+    print(json.dumps(sample(Path.cwd(), **json.load(sys.stdin))))

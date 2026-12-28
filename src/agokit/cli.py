@@ -113,6 +113,12 @@ def parser():
 
     teams = commands.add_parser("team", help="チーム構成と権限").add_subparsers(required=True)
     teams.add_parser("list").set_defaults(action="teams")
+    contacts = teams.add_parser("lookup", help="案件の役割から組織・相談先を照会")
+    contacts.add_argument("team")
+    contacts.add_argument("role")
+    contacts.add_argument("query", nargs="?", default="contacts")
+    contacts.add_argument("--project", required=True)
+    contacts.set_defaults(action="team_lookup")
     team = teams.add_parser("show")
     team.add_argument("team")
     team.set_defaults(action="team")
@@ -312,6 +318,18 @@ def run(args):
         from . import budget_cli
 
         return budget_cli.run(org, **args)
+    if action == "team_lookup":
+        from .directory import lookup
+        from .publication import group_for
+
+        with read_only(org) as db:
+            if not db.db.execute(
+                "SELECT 1 FROM projects WHERE id=?", (args["project"],)
+            ).fetchone():
+                raise ValueError("未登録の案件です。")
+            return lookup(
+                db, group_for(db, args["project"], args["team"]), args["role"], args["query"]
+            )
     if action == "usage":
         from .usage import report
 

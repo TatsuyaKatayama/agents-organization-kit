@@ -211,6 +211,20 @@ class Context:
         self.cursor["operation"] = index
         return f"auto:{index}"
 
+    def organization_lookup(self, query="contacts"):
+        """Current role only. Contact discovery never grants permission."""
+        from .directory import lookup
+
+        team = self._current()
+        with read_only(self.org) as db:
+            return lookup(db, team, self.role, query)
+
+    async def startup(self, checks, *, key="startup", probes=None):
+        """Compose role-scoped contact lookup and one consult per selected member."""
+        from .startup import startup
+
+        return await startup(self, checks, key, probes)
+
     async def consult(
         self,
         role,

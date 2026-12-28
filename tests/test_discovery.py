@@ -126,7 +126,10 @@ class DiscoveryTest(fixtures.OrganizationCase):
         hit = search()["items"][0]
         self.assertEqual(hit["line"], 2)
         self.assertEqual(len(hit["excerpt"]), 200)
-        self.assertEqual(len(self.service.tools().tools), 3)
+        self.assertEqual(
+            set(self.service.tools().tools),
+            {"search_docs", "search_capabilities", "inspect_capability", "organization_lookup"},
+        )
         self.denied.add("discovery.read.manual")
         self.assertEqual(search()["status"], "empty")
         self.denied.clear()
@@ -295,6 +298,57 @@ class DiscoveryTest(fixtures.OrganizationCase):
 
         with self.assertRaisesRegex(ValueError, "役割別"):
             asyncio.run(ask(self.org, "alpha", "test", "again", source=result["session"]))
+
+    def test_directory_request(self):
+        import json
+        from unittest.mock import patch
+
+        from agokit.bridge import RequestBridge
+        from agokit.dispatch import ask
+        from agokit.execution import ToolExecutor
+        from agokit.ledger import connect
+
+        bridge = RequestBridge(
+            self.service.tools(),
+            ToolExecutor(self.service.check),
+            {"alpha": {"organization_lookup": {"here": self.service.scope()}}},
+            self.service,
+        )
+
+        async def turn(client, dep, cwd, task):
+            client.external_id = "org-query"
+            with connect(self.org) as db:
+                db.bind_acp(client.session, client.external_id)
+            self.assertIn("organization_lookup", bridge.present(client, dep, task))
+            client.chunks.append(
+                json.dumps(
+                    {
+                        "agokit_request": {
+                            "request_id": client.request,
+                            "operation": "organization_lookup",
+                            "target": "here",
+                            "args": {"query": "member:alpha"},
+                        }
+                    }
+                )
+            )
+            return "end_turn"
+
+        with patch("agokit.dispatch.turn", turn):
+            result = asyncio.run(
+                ask(self.org, "alpha", "test", "task", bridge=bridge, route_role="alpha")
+            )
+        self.assertEqual(result["management"].value["role"], "alpha")
+
+    def test_directory_scope(self):
+        from dataclasses import replace
+
+        ctx = replace(
+            self.ctx, call_path=("organization_lookup",), target_refs=(self.service.scope(),)
+        )
+        self.assertTrue(self.service.allowed(ctx, "organization_lookup", self.service.scope()))
+        self.denied.add("discovery.organization")
+        self.assertFalse(self.service.allowed(ctx, "organization_lookup", self.service.scope()))
 
     def test_expiry_and_output_budget(self):
         from unittest.mock import patch
