@@ -217,6 +217,7 @@ def ensure(ledger, target, path=None):
 def preflight(org, target, project=None):
     with read_only(org) as ledger:
         row = ensure(ledger, target)
+    stage = "workspace"
     try:
         local_wsl = not target.remote and wsl.distribution(target.command)
         workspace = (
@@ -224,16 +225,20 @@ def preflight(org, target, project=None):
             if (target.native or local_wsl) and project
             else None
         )
+        stage = "transfer"
         path = transfer(org, target, workspace=workspace if target.native else None)
-        if path != row["path"] or probes.executable_hash(target) != row["binary"]:
+        if path != row["path"]:
+            raise ValueError("配布先のパスが変わりました。")
+        stage = "executable_hash"
+        if probes.executable_hash(target) != row["binary"]:
             raise ValueError("配布先の実体が変わりました。")
     except (ValueError, OSError) as exc:
         with connect(org) as ledger:
             ledger.db.execute(
                 "UPDATE machine_checks SET error=?,at=? WHERE name=? AND generation=? AND at=?",
-                (type(exc).__name__, now(), target.name, row["generation"], row["at"]),
+                (harness.failure(stage, exc), now(), target.name, row["generation"], row["at"]),
             )
-        raise
+        raise harness.HarnessError(str(exc), stage=stage) from exc
     return path, workspace
 
 

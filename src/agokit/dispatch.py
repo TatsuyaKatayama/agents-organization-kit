@@ -100,14 +100,30 @@ class ActivityClient:
 
 
 async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: str):
+    client.connection_stage = "wait"
+    try:
+        async with wsl.connecting(client.org, deployment) as connected:
+            return await _turn(client, deployment, cwd, task, connected)
+    except (Exception, asyncio.CancelledError) as exc:
+        if client.connection_stage:
+            stage = getattr(exc, "stage", None) or client.connection_stage
+            client.usage["connection_failure"] = harness.failure(stage, exc)
+        raise
+
+
+async def _turn(client, deployment, cwd, task, connected):
     native = deployment.native
     if deployment.delivery:
         from .delivery import ensure, preflight
 
+        client.connection_stage = "preflight"
         try:
             path, workspace = await asyncio.to_thread(preflight, client.org, deployment, cwd.name)
+        except harness.HarnessError:
+            raise
         except ValueError as exc:
             raise harness.HarnessError(str(exc)) from exc
+    client.connection_stage = "workspace"
     argv, agent_cwd = deployment.command, str(cwd)
     project = None
     if native:
@@ -125,6 +141,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             argv = harness.launch_at(deployment, agent_cwd)
         else:
             argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
+    client.connection_stage = "spawn"
     async with spawn_agent_process(
         client,
         *argv,
@@ -132,6 +149,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         use_unstable_protocol=True,  # SDK 1.1 gates auth/status_update behind this flag.
         transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4 * 1024 * 1024},
     ) as (conn, _process):
+        client.connection_stage = "initialize"
         info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
         if info.protocol_version != PROTOCOL_VERSION:
             raise ValueError("ACP のバージョンが一致しません。")
@@ -139,6 +157,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             usage.verify_turn(ledger, client.session, deployment, client.check)
             if client.route:
                 client.route.verify(ledger, client.route_role, deployment)
+        client.connection_stage = "restore" if client.restore_id else "new_session"
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
@@ -164,7 +183,10 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
             )
             client.external_id = session.session_id
             prompt = deployment.prompt(task)
+        client.connection_stage = "model"
         await models.select(conn, info, session, client, deployment)
+        connected()
+        client.connection_stage = None
         if deployment.delivery:
             if native:
                 prompt = f"案件作業場所: {project}\n{prompt}"

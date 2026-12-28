@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from . import coordination, directory, hosts, workspace_trial
+from . import coordination, directory, harness, hosts, workspace_trial, wsl
 from .deployment import Deployment
 from .harness import project_path
 from .ledger import read_only
@@ -64,6 +64,20 @@ async def startup(ctx, checks, key, probes=None):
             contacts = directory.lookup(db, team, role, agents=agents)
             plans.append((role, mode, target, contacts))
 
+    paths = {}
+
+    async def resolve(target):
+        async with wsl.connecting(ctx.org, target):
+            return await asyncio.to_thread(project_path, target, ctx.workspace)
+
+    async def workspace(target):
+        distro = None if target.remote else wsl.distribution(target.command)
+        if not distro:
+            return await asyncio.to_thread(project_path, target, ctx.workspace)
+        if distro.casefold() not in paths:
+            paths[distro.casefold()] = asyncio.create_task(resolve(target))
+        return await paths[distro.casefold()]
+
     async def confirm(role, mode, target, contacts):
         from . import checkpoints
         from .ledger import connect
@@ -90,7 +104,7 @@ async def startup(ctx, checks, key, probes=None):
         submit = mode == "submit"
         if mode != "role":
             try:
-                base = await asyncio.to_thread(project_path, target, ctx.workspace)
+                base = await workspace(target)
                 challenge = checkpoints.recall(ctx, slot)
                 if challenge is None:
                     challenge = await asyncio.to_thread(trial, target, ctx.workspace, token, submit)
@@ -102,6 +116,8 @@ async def startup(ctx, checks, key, probes=None):
                         raise ValueError("sample")
                     with connect(ctx.org) as db:
                         checkpoints.remember(db, ctx.job, slot, challenge)
+            except wsl.WslError as exc:
+                return {"capability": "unconfirmed", "reason": harness.failure("workspace", exc)}
             except (OSError, ValueError, subprocess.SubprocessError):
                 return {"capability": "unconfirmed", "reason": "prepare"}
             path = base / ".agokit-trials" / token
