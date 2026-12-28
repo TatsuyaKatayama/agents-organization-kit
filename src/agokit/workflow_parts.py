@@ -3,10 +3,15 @@
 import ast
 import asyncio
 import inspect
+import json
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
+from . import coordination
 from .dialogue import PURPOSES
 from .library import overrides
+from .mediation import _scope
 from .mock_operations import MockOperations
 from .mock_paths import InjectedError, Interrupted, PathTrace
 from .organization import Organization
@@ -141,6 +146,17 @@ _METHODS = {"instruct", "consult", "audit", "meeting", "run", "standard"}
 
 def checked(data):
     tree = ast.parse(data)
+    # Recognize the spelling, but never load a module from the workflow directory.
+    has_json = False
+    for stmt in tree.body[:]:
+        if (
+            isinstance(stmt, ast.Import)
+            and len(stmt.names) == 1
+            and stmt.names[0].name == "json"
+            and not stmt.names[0].asname
+        ):
+            tree.body.remove(stmt)
+            has_json = True
     functions = [n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)]
     if len(functions) != 1 or functions[0].name != "run":
         raise ValueError("run が必要です")
@@ -158,6 +174,7 @@ def checked(data):
     ):
         raise ValueError("模擬対象は async def run(ctx, task) のみです")
     bound = 1
+    awaited = {n.value for n in ast.walk(fn) if isinstance(n, ast.Await)}
     for node in ast.walk(tree):
         ok = isinstance(node, _ALLOWED)
         if isinstance(node, ast.ExceptHandler):
@@ -169,17 +186,46 @@ def checked(data):
             if ok:
                 node.type.id = "_InjectedError"
         if isinstance(node, ast.Attribute):
-            ok = (
-                isinstance(node.value, ast.Name)
-                and node.value.id == "ctx"
-                and node.attr in _METHODS
+            ok = isinstance(node.value, ast.Name) and (
+                (
+                    node.value.id == "ctx"
+                    and node.attr in _METHODS
+                    and isinstance(node.ctx, ast.Load)
+                )
+                or (
+                    has_json
+                    and node.value.id == "json"
+                    and node.attr == "dumps"
+                    and isinstance(node.ctx, ast.Load)
+                )
             )
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            ok = node.id not in ("ctx", "range", "ValueError", "str", "run", "_InjectedError")
+            ok = node.id not in (
+                "ctx",
+                "range",
+                "ValueError",
+                "str",
+                "run",
+                "_InjectedError",
+                "json",
+            )
         if isinstance(node, ast.Call):
             ok = isinstance(node.func, ast.Attribute) or (
                 isinstance(node.func, ast.Name) and node.func.id in ("range", "ValueError", "str")
             )
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in _METHODS
+                and node not in awaited
+            ):
+                raise ValueError(f"行{node.lineno} ctx.{node.func.attr} には await が必要です")
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "dumps":
+                ok = len(node.args) == 1 and all(
+                    k.arg in ("ensure_ascii", "sort_keys")
+                    and isinstance(k.value, ast.Constant)
+                    and type(k.value.value) is bool
+                    for k in node.keywords
+                )
         if isinstance(node, ast.For):
             r = node.iter
             ok = (
@@ -195,9 +241,12 @@ def checked(data):
                 bound *= r.args[0].value
                 ok = bound <= 100
         if not ok:
-            raise ValueError(f"模擬対象外 {type(node).__name__} 行{getattr(node, 'lineno', 0)}")
+            raise ValueError(
+                f"模擬対象外 {type(node).__name__} 行{getattr(node, 'lineno', 0)}。許可された構文・呼出しに絞るか隔離試験を使ってください"
+            )
     # Only the validated function, never module statements or user imports.
     space = {
+        "json": SimpleNamespace(dumps=json.dumps),
         "_InjectedError": InjectedError,
         "__builtins__": {"range": range, "str": str, "ValueError": ValueError},
     }
@@ -206,7 +255,8 @@ def checked(data):
 
 
 class Fixture:
-    def __init__(self, group, branch, role="secretary", case=None):
+    def __init__(self, group, branch, role="secretary", case=None, plan=None):
+        self.plan = plan
         self.trace = PathTrace(branch, case or {})
         self.group = group
         self.role = role
@@ -234,10 +284,30 @@ class Fixture:
         for role in roles:
             if role not in self.group.members and role != "secretary":
                 raise ValueError(f"未登録の役割 {role}")
+        if name == "run" and data.get("role") and data["role"] != self.role:
+            coordination.allow(self.group, "delegate", self.role, data["role"])
+        if name == "instruction":
+            self.contact("delegate", data["recipient"])
+        if name == "consult":
+            self.contact("consult", data["role"])
+        if name == "review":
+            self.contact("consult", data["reviewer"])
+        if name == "meeting":
+            for person in [
+                *data["members"],
+                data["chair"],
+                data.get("recorder") or data["organizer"],
+            ]:
+                self.contact("consult", person)
         if name == "instruction" and (
             not isinstance(data["instruction"], str) or not data["instruction"].strip()
         ):
             raise ValueError("依頼文が必要です")
+
+    def contact(self, relation, recipient):
+        coordination.allow(self.group, relation, self.role, recipient)
+        if recipient not in self.group.members:
+            raise ValueError(f"依頼先がチームにありません: {recipient}")
 
     async def _simple(self, name, inputs, key, **options):
         return await self._standard(key or f"step-{len(self.calls)}", name, inputs)
@@ -257,6 +327,15 @@ class Fixture:
             async def execute(choice):
                 self.branch = choice
                 self.calls.append(method)
+                if self.plan and method in ("run", "standard"):
+                    self.plan.allow(
+                        (self.plan.root, self.role, "root"),
+                        "workflow" if method == "run" else "standard",
+                        params["name"],
+                        params.get("role") or self.role,
+                        _scope(params.get("subtask") or "root"),
+                        params.get("inputs"),
+                    )
                 if method == "run":
                     self.validate(method, params)
                     if not isinstance(params["task"], str) or not params["task"].strip():
@@ -286,13 +365,19 @@ async def simulate(fn, ctx, lines):
     return ctx.trace.finish(output, lines)
 
 
-def mock(org, name, team, draft=False, scenario=None):
-    from .authoring import workflow_check
+def mock(org, name, team, draft=False, scenario=None, role="secretary"):
+    from .authoring import workflow_plan
 
     if draft:
         org = Organization.load(org.base, draft=True)
     group = Team.load(org, team)
-    info = workflow_check(org, name)
+    if role != "secretary" and role not in group.members:
+        raise ValueError(f"実行元がチームにありません: {role}")
+    if scenario is not None:
+        scenario = json.loads(Path(scenario).read_text(encoding="utf-8-sig"))
+        if not isinstance(scenario, dict):
+            raise ValueError("scenario は JSON オブジェクトで指定してください")
+    info, plan = workflow_plan(org, name, group, role)
     fn, lines = checked(workflow_path(org, name).read_bytes())
     paths = {}
     cases = {}
@@ -301,7 +386,7 @@ def mock(org, name, team, draft=False, scenario=None):
     if scenario is not None:
         modes.append("custom")
     for mode in modes:
-        ctx = Fixture(group, mode, case=scenario if mode == "custom" else None)
+        ctx = Fixture(group, mode, role, case=scenario if mode == "custom" else None, plan=plan)
         cases[mode] = asyncio.run(simulate(fn, ctx, lines))
         if mode in ("pass", "revise"):
             paths[mode] = ctx.calls
