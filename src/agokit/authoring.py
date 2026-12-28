@@ -143,6 +143,10 @@ def team_add(org, name, member, proposer, approver):
 
 
 def workflow_check(org, name):
+    return workflow_plan(org, name)[0]
+
+
+def workflow_plan(org, name, group=None, role="secretary"):
     path = workflow_path(org, name)
     try:
         text = path.read_text(encoding="utf-8-sig")
@@ -166,14 +170,14 @@ def workflow_check(org, name):
             raise ValueError(f"{path.name}:{node.lineno}: {STARTUP_REMOVED}")
     from .dependencies import inspect_plan
 
-    plan = inspect_plan(org, name)
+    plan = inspect_plan(org, name, group, role=role)
     return {
         "name": name,
         "ok": True,
         "file": str(path),
         "warnings": plan.warnings,
         "dependencies": sorted(set(plan.files) - {name}),
-    }
+    }, plan
 
 
 def workflow_create(org, name, team, steps):
@@ -307,6 +311,8 @@ def register(commands, targets, teams, flows):
     lookup.set_defaults(action="extension", handler=parts)
     trial = sub(flows, "mock", mock)
     trial.add_argument("--team", required=True)
+    trial.add_argument("--by", dest="role", default="secretary", help="実行元の役割")
+    trial.add_argument("--scenario", help="結果列と期待経路を指定する JSON ファイル")
     trial.add_argument("--draft", action="store_true")
     from . import compiler
 

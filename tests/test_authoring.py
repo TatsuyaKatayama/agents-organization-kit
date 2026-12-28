@@ -92,6 +92,80 @@ class AuthoringTest(OrganizationCase):
             error=True,
         )
 
+    def test_mock_standard_and_documented_example(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        self.run_cli(
+            "team",
+            "add",
+            "dev",
+            "--member",
+            "author=checker-local",
+            "--member",
+            "auditor=checker-local",
+        )
+        guide = (Path(__file__).resolve().parents[1] / "docs/manual/ワークフロー構築.md").read_text(
+            encoding="utf8"
+        )
+        path = Path("workflows/example.py")
+        path.write_text(guide.split("```python\n", 1)[1].split("```")[0], encoding="utf8")
+        Path("case.json").write_text(
+            guide.split("```json\n", 1)[1].split("```")[0], encoding="utf8"
+        )
+        cmd = ("workflow", "mock", "example", "--team", "dev", "--draft")
+        result = self.run_cli(*cmd, "--scenario", "case.json")
+        self.assertTrue(result["cases"]["custom"]["matched"])
+        self.assertIn("revise_then_pass", result["cases"])
+        path.write_text("""async def run(ctx,task):
+    reply = await ctx.standard("query","consult",{"role":"author","question":task})
+    return reply["answer"]["response"]
+""")
+        self.run_cli(*cmd, error=True)
+        path.with_suffix(".dependencies.yaml").write_text(
+            "children: [{kind: standard, name: consult}]"
+        )
+        self.assertEqual(self.run_cli(*cmd)["cases"]["pass"]["terminal"], "mock")
+
+    def test_mock_scenario_and_sender(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        path = Path("workflows/example.py")
+        path.write_text("""import json
+async def run(ctx,task):
+    result = await ctx.consult("reviewer", task, key="ask")
+    return json.dumps(result["work_result"], ensure_ascii=False)
+""")
+        Path("case.json").write_text('{"expect":{"order":["ask"]}}')
+        cmd = (
+            "workflow",
+            "mock",
+            "example",
+            "--team",
+            "demo",
+            "--draft",
+            "--scenario",
+            "case.json",
+        )
+        cases = self.run_cli(*cmd)["cases"]
+        self.assertTrue(cases["custom"]["matched"])
+        self.assertEqual(cases["pass"]["terminal"], '"completed"')
+        self.assertNotIn("revise_then_pass", cases)
+        with Path("teams/demo.yaml").open("a") as f:
+            f.write("coordination: {consult: {reviewer: [reviewer]}, delegate: {}}\n")
+        self.assertIn("consult", self.run_cli(*cmd, error=True))
+        self.run_cli(*cmd, "--by", "reviewer")
+        self.run_cli(*cmd, "--by", "other", error=True)
+        path.write_text(
+            'async def run(ctx,task):\n    return str(await ctx.instruct("reviewer",task))'
+        )
+        self.assertIn("delegate", self.run_cli(*cmd, error=True))
+        for stmt in ("import os", "json.load(task)", "json.dumps(task,default=str)"):
+            path.write_text("import json\nasync def run(ctx,task):\n    " + stmt)
+            self.assertIn("行3", self.run_cli(*cmd, error=True))
+        self.assertFalse(self.run_cli("session", "list"))
+
     def test_mock_stays_offline(self):
         from examples.add_echo import add_echo
 
