@@ -106,10 +106,14 @@ class RequestBridge:
         hint = self.prompt(target.name, client.request, "", choices)
         if client.meeting_stages:
             hint += " meeting.stage=" + json.dumps(client.meeting_stages, ensure_ascii=False)
+        if "organization_lookup" in choices:
+            hint += " organization_lookup args.query=contacts/member:役割"
         if self.policy and len(hint) > 400:
             raise GuidanceHold("管理要求の案内が400字を超えました")
         for extra in (
-            [" args:検索=query, 詳細=name,version"] if choices.keys() & OPERATIONS.keys() else []
+            [" args:検索=query, 詳細=name,version"]
+            if choices.keys() & (OPERATIONS.keys() - {"organization_lookup"})
+            else []
         ) + ([" 分類 " + json.dumps(sorted(categories), ensure_ascii=False)] if categories else []):
             if len(hint + extra) <= 400:
                 hint += extra

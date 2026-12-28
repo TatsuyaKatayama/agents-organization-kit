@@ -15,3 +15,9 @@
 ## 参照
 
 [操作](../../manual/組織設計.md) · [RTM](../../rtm/横断要件.md) · [designs](../../../src/agokit/designs.py) · [organization_review](../../../src/agokit/organization_review.py) · [work_analysis](../../../src/agokit/work_analysis.py) · [試験](../../../tests/test_design.py)
+
+## START-03 組織照会と立ち上げ
+
+[操作例](../../manual/組織立ち上げ.md)。[照会](../../../src/agokit/directory.py)は組織図と同じ reporting、案件の採用配置、チーム定義を使う。ACPは既存の版・依頼元・役割の照合を経て本人視点に限定する。指示本文を返さない。
+
+[標準手順](../../../src/agokit/startup.py)は対象と相談経路を確認し、関係者の照会と個別の課題をまとめて並列に相談する。管理側が確認用の値を記録し、SSHでは実行先でファイルを照合する。課題キーは親・配置版・確認条件・関係者を含む。読取結果を決裁や自動再試行に使わない。

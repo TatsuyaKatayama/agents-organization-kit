@@ -25,6 +25,22 @@ EXAMPLES = {
 
 
 CONTEXT = {
+    "organization_lookup": {
+        "purpose": "組織照会 上司 部下 相談先",
+        "example": 'ctx.organization_lookup("consult")',
+        "returns": "チーム内の照会結果",
+    },
+    "startup": {
+        "purpose": "組織立ち上げ Mintzberg 関係者 能力確認",
+        "example": 'await ctx.startup({"reviewer":"read"})',
+        "inputs": [
+            "checks: 役割→role/read/submit",
+            "key: 手順内の一意な名前",
+            "probes: 役割→ツール名→確認指示",
+        ],
+        "returns": "役割別の報告、操作試験、確認理由",
+        "failure": "未確認部分は秘書が判断。無断で再送しない",
+    },
     "workspace": {
         "purpose": "作業場所 パス",
         "example": 'ctx.workspace / "outline.json"',
@@ -123,7 +139,7 @@ _ALLOWED = (
     ast.Not,
     ast.UnaryOp,
 )
-_METHODS = {"instruct", "consult", "audit", "meeting", "run"}
+_METHODS = {"startup", "instruct", "consult", "audit", "meeting", "run"}
 
 
 def checked(data):
@@ -210,6 +226,14 @@ class Fixture:
                 ]
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("依頼文が必要です")
+            if method == "startup":
+                from .startup import validate
+
+                validate(self.group, params["checks"])
+                return {
+                    role: {"response": "mock", "capability": self.branch}
+                    for role in params["checks"]
+                }
             if method == "audit":
                 items = params["conditions"]
                 if (

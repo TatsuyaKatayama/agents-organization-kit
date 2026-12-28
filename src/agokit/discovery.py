@@ -17,6 +17,7 @@ from .registry import Binding, ToolRegistry
 from .workflows import _deployment, config_version
 
 OPERATIONS = {
+    "organization_lookup": "discovery.organization",
     "search_capabilities": "discovery.search",
     "search_docs": "discovery.docs",
     "inspect_capability": "discovery.inspect",
@@ -216,6 +217,8 @@ class DiscoveryService:
                 ref = VersionRef("deployment", current.name, current.summary()["revision"])
             if ctx.executor_id != agent or ctx.deployment_ref != ref:
                 raise PermissionError
+            if operation == "organization_lookup":
+                return group
             if (
                 db.db.execute(
                     "SELECT count(*) FROM sqlite_master WHERE name IN ('publications','workflow_boundaries') AND type='table'"
@@ -341,6 +344,14 @@ class DiscoveryService:
             if ctx.target_refs != (self.scope(),):
                 raise ValueError("公開範囲が一致しません")
 
+        async def organization_lookup(ctx: ExecutionContext, query: str) -> dict:
+            from .directory import lookup
+
+            verify(ctx)
+            team = self._snapshot(ctx, "organization_lookup", time.monotonic() + 5)
+            with read_only(self.org) as db:
+                return lookup(db, team, ctx.role_id, query)
+
         async def search_capabilities(ctx: ExecutionContext, query: str) -> dict:
             verify(ctx)
             return self.search_capabilities(ctx, query)
@@ -355,7 +366,7 @@ class DiscoveryService:
 
         bindings = {
             f.__name__: Binding(f, (OPERATIONS[f.__name__],), readonly=True)
-            for f in (search_capabilities, search_docs, inspect_capability)
+            for f in (search_capabilities, search_docs, inspect_capability, organization_lookup)
         }
         definitions = [
             {"name": k, "type": "basic", "handler": k, "timeout": 5, "permissions": [OPERATIONS[k]]}
