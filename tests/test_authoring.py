@@ -142,3 +142,46 @@ class AuthoringTest(OrganizationCase):
         self.run_cli("workflow", "check", "probe")
         path.write_text("def broken")
         self.run_cli("workflow", "check", "probe", error=True)
+
+    def test_member_guidance_and_startup(self):
+        self.run_cli(
+            "agent",
+            "add",
+            "helper",
+            "--instructions",
+            "Private instructions",
+            "--description",
+            "公開責務",
+        )
+        for agent in ("helper", "organization-designer", "organization-reviewer", "secretary"):
+            body = Path(f"agents/{agent}.md").read_text(encoding="utf8")
+            self.assertEqual(body.count("[RESULT: completed]"), 1)
+            self.assertIn("organization_lookup", body)
+            self.assertIn("JSON", body)
+        self.run_cli(
+            "agent",
+            "add",
+            "invalid",
+            "--instructions",
+            "body",
+            "--description",
+            "a" * 241,
+            error=True,
+        )
+        self.run_cli("runtime", "add", "test", "--command", sys.executable)
+        self.run_cli("deployment", "add", "helper", "--agent", "helper", "--runtime", "test")
+        self.run_cli("team", "add", "demo", "--member", "peer=helper")
+        self.run_cli("project", "create", "demo")
+        result = self.run_cli(
+            "team", "lookup", "demo", "secretary", "member:peer", "--project", "demo"
+        )
+        self.assertEqual(result["responsibility"], "公開責務")
+        self.assertNotIn("Private", str(result))
+        for topic, term in (
+            ("design", "分業"),
+            ("deploy", "ctx.startup"),
+            ("team", "team lookup"),
+            ("jobs", "work_result"),
+            ("improve", "usage --tools"),
+        ):
+            self.assertIn(term, self.run_cli("guide", topic)["instructions"])

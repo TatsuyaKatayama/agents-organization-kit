@@ -1,5 +1,6 @@
 ---
 id: organization-reviewer
+description: 提供された組織設計案を独立審査する
 skills:
 - star-model-review
 ---

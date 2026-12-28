@@ -43,7 +43,7 @@ def agent_show(org, name):
     }
 
 
-def agent_add(org, name, instructions, skills):
+def agent_add(org, name, instructions, skills, description=None):
     if not instructions.strip():
         raise ValueError("指示の本文が必要です。")
     for key in skills:
@@ -53,8 +53,17 @@ def agent_add(org, name, instructions, skills):
 
     candidate = replace(org, agents={**org.agents, name: skills})
     skill_texts(candidate, name)
-    header = yaml.safe_dump({"id": validate_id(name), "skills": list(dict.fromkeys(skills))})
-    return create(org, "agents", name, f"---\n{header}---\n\n{instructions.strip()}\n", "md")
+    from .starter import member_guidance
+
+    meta = {"id": validate_id(name), "skills": list(dict.fromkeys(skills))}
+    if description is not None:
+        if not description.strip() or len(description) > 240 or len(description.splitlines()) > 1:
+            raise ValueError("公開する責務は240字以内の1行で指定してください。")
+        meta["description"] = description.strip()
+    header = yaml.safe_dump(meta, allow_unicode=True)
+    return create(
+        org, "agents", name, f"---\n{header}---\n\n{member_guidance(instructions.strip())}", "md"
+    )
 
 
 def runtime_add(org, name, argv):
@@ -261,6 +270,7 @@ def register(commands, targets, teams, flows):
     sub(skills, "add", skill_add).add_argument("--instructions", required=True)
     a = sub(agents, "add", agent_add)
     a.add_argument("--instructions", required=True)
+    a.add_argument("--description", help="チーム内で公開する責務（240字以内）")
     a.add_argument("--skill", dest="skills", action="append", default=[])
     r = sub(runtimes, "add", runtime_add)
     r.add_argument("--command", dest="argv", nargs=argparse.REMAINDER, required=True)

@@ -28,6 +28,11 @@ def guide_paths(root, target):
                 yield path
 
 
+def member_guidance(text):
+    guidance = (files("agokit") / "templates" / "member-guidance.md").read_text(encoding="utf8")
+    return text.rstrip() + "\n\n" + guidance if guidance.strip() not in text else text
+
+
 def install_files(root):
     root = root.resolve()
     bundle = files("agokit") / "templates"
@@ -42,6 +47,8 @@ def install_files(root):
             raise ValueError(f"リンク先には展開できません: {dest}")
         target.parent.mkdir(parents=True, exist_ok=True)
         expected = (bundle / source).read_text(encoding="utf8")
+        if dest.startswith("agents/"):
+            expected = member_guidance(expected)
         try:
             with target.open("x", encoding="utf8", newline="\n") as out:
                 out.write(expected)

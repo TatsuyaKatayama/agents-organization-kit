@@ -42,8 +42,12 @@ class StartupTest(OrganizationCase):
 
     def test_composition(self):
         Path("workflows/launch.py").write_text("""async def run(ctx,task):
-    report=await ctx.startup({"reviewer":"submit"})
-    return report["reviewer"]["capability"]
+    checks = {"reviewer":"submit"}
+    first=await ctx.startup(checks)
+    report=await ctx.startup(checks)
+    if first!=report:
+        raise ValueError("replay")
+    return report["reviewer"]["capability"] + "/" + report["reviewer"]["work_result"]
 """)
 
         async def turn(client, dep, cwd, task):
@@ -51,7 +55,7 @@ class StartupTest(OrganizationCase):
             self.assertIn(str(sample), task)
             self.assertIn("secretary", task)
             sample.with_name("receipt.txt").write_bytes(sample.read_bytes())
-            client.chunks.append("ok " + sample.read_text())
+            client.chunks.append("ok " + sample.read_text() + "\n[RESULT: completed]")
             return "end_turn"
 
         with patch("agokit.dispatch.turn", side_effect=turn) as send:
@@ -67,7 +71,7 @@ class StartupTest(OrganizationCase):
                 "--by",
                 "secretary",
             )
-            self.assertEqual(result["response"], "pass")
+            self.assertEqual(result["response"], "pass/completed")
             self.assertEqual(send.await_count, 1)
 
     def test_parallel_roles(self):
@@ -100,3 +104,19 @@ class StartupTest(OrganizationCase):
             self.assertEqual(report["operator"]["unconfirmed_tools"], ["execute_bash"])
             self.assertEqual(report["reader"]["reason"], "read")
             self.assertEqual(send.await_count, 2)
+
+    def test_remote_check_offline(self):
+        import sys
+        from types import SimpleNamespace
+
+        from agokit.startup import trial
+
+        def launch(remote, command, project):
+            self.assertEqual(project, self.root.name)
+            return [sys.executable, *command[1:]], str(self.root)
+
+        target = SimpleNamespace(remote={"name": "mock"})
+        with patch("agokit.hosts.launch", side_effect=launch):
+            code = trial(target, self.root, "remote", False)
+            self.assertTrue(trial(target, self.root, "remote", False, code))
+            self.assertFalse(trial(target, self.root, "remote", True, code))
