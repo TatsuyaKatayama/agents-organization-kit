@@ -14,7 +14,7 @@
 ## 機能別設計
 
 - [組織設計](design/組織設計/README.md)　分業、比較、採用
-- [エージェント管理](design/エージェント管理/README.md)　役割、スキル、配置先
+- [エージェント管理](design/エージェント管理/README.md)　役割、スキル、配置先 · [配置後の業務開始](design/エージェント管理/配置後の業務開始.md)
 - [マシン管理](design/マシン管理/README.md)　遠隔起動、構築、待機
 - [ACP通信](design/ACP通信/README.md)　会話、モデル、権限
 - [ワークフロー](design/ワークフロー/README.md)　組み合わせ、判断、中断

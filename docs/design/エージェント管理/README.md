@@ -15,3 +15,5 @@ agents の指示と skills の参照を解決し、deployment で runtime、実�
 ## 参照
 
 [操作](../../manual/エージェント配置.md) · [RTM](../../rtm/ユーザー層の分離.md) · [deployment](../../../src/agokit/deployment.py) · [harness](../../../src/agokit/harness.py) · [delivery](../../../src/agokit/delivery.py) · [試験](../../../tests/test_harness.py)
+
+[配置後の業務開始](配置後の業務開始.md)　KASのツール公開、利用実績、組織照会、業務結果
