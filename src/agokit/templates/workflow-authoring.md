@@ -9,3 +9,5 @@ description: agokit の標準手順を探し、組織固有の Python 手順を�
 4. workflow check で構文・依存を確認。独自分岐や反復には必要に応じて `agokit workflow mock design --team dev --draft` を使う。未対応の構文は専用の試験へ。役割の権限や実機の動作は別に確認する。
 
 `ctx.workspace / "outline.json"` は Path。workspace は属性。`await ctx.run("verify", task)` は子手順。相談・指示の結果は辞書で `reply["response"]` が本文。監査は `result["review"]["checks"]` が条件別の辞書。型と失敗時の扱いは `workflow parts --detail` に workspace、run、consult、instruction、review、meeting を指定する。
+
+Mintzberg方式の立ち上げは workflow parts --detail startup。相談・指示は work_result と業務条件で分岐し、未確認を完了扱いしない。検収や再試行は必要な場合だけ組む。
