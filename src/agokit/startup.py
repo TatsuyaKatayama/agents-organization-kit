@@ -112,7 +112,12 @@ async def startup(ctx, checks, key, probes=None):
             task += " 指定ツールで動作確認 " + json.dumps(requested, ensure_ascii=False)
         answer = await ctx.consult(role, task, key=slot)
         text = answer["response"]
-        result = {"job": answer["job"], "response": text, "capability": "not_requested"}
+        result = {
+            "job": answer["job"],
+            "response": text,
+            "work_result": answer.get("work_result", "unknown"),
+            "capability": "not_requested",
+        }
         if answer["state"] != "approval" or not text.strip():
             result.update(capability="unconfirmed", reason=answer.get("stop_reason", "no_reply"))
         elif mode != "role":

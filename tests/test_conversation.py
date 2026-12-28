@@ -34,6 +34,7 @@ class ConversationTest(OrganizationCase):
             self.assertEqual(last["body"], answer["response"])
             self.assertEqual(last["job"], answer["job"])
             self.assertEqual(last["usage"], answer["usage"])
+            self.assertEqual(last["work_result"], answer["work_result"])
             self.assertEqual(last["agent"], "checker")
             self.assertEqual(send.await_count, 1)
         self.run_cli("project", "create", "other")

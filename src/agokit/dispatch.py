@@ -308,11 +308,17 @@ async def ask(
             task = f"引き継ぎ要約\n{handoff}\n\n依頼\n{task}"
         state, reason = "unknown", "interrupted"
         management = None
+        business_result = "unknown"
         deadline = client.deadline = now + timedelta(seconds=timeout)
         try:
             with harness.codex_notifications():
                 async with asyncio.timeout((deadline - datetime.now(UTC)).total_seconds()):
                     reason = await turn(client, target, workspace, task)
+                    response = "".join(client.chunks)
+                    if reason == "end_turn":
+                        from .dialogue import work_result
+
+                        business_result, response = work_result(response)
                     if reason == "end_turn" and bridge:
                         management = await bridge.handle(
                             org, client, target, "".join(client.chunks), deadline
@@ -369,7 +375,12 @@ async def ask(
                     ledger,
                     session,
                     client.mode,
-                    {**client.usage, "observed_tools": calls, "tool_role": route_role},
+                    {
+                        **client.usage,
+                        "observed_tools": calls,
+                        "tool_role": route_role,
+                        "work_result": business_result if reason == "end_turn" else "unknown",
+                    },
                 )
                 row = ledger.end_acp(job, session, reason, state)
                 conversation.turn(
@@ -392,6 +403,7 @@ async def ask(
             "external_id": client.external_id,
             "state": row["state"],
             "stop_reason": reason,
-            "response": "".join(client.chunks),
+            "response": response,
+            "work_result": business_result,
             **({"management": management} if management is not None else {}),
         }

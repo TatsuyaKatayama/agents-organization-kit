@@ -47,6 +47,17 @@ STAGES = {
 }
 
 
+def work_result(text):
+    """Extract one standalone final marker. Never infer success from ordinary text."""
+    import re
+
+    body, _, line = text.rstrip().rpartition("\n")
+    match = re.fullmatch(r"\[RESULT: (completed|partial|blocked|waiting|unknown)\]", line.strip())
+    if not match or re.search(r"(?m)^\s*\[RESULT:", body):
+        return "unknown", text
+    return match[1], body.rstrip("\r\n")
+
+
 def stage(step, operation):
     return conversation.context(
         step=step,
