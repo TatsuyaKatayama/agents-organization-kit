@@ -8,7 +8,7 @@ from test_library import A, C, H, M, sequence, spec
 
 from agokit.library import DEFINITIONS, WorkflowLibrary
 from agokit.mock_operations import MockOperations
-from agokit.workflow_parts import Fixture
+from agokit.workflow_parts import Fixture, checked, simulate
 
 MEETING = {**M, "recorder": "lead"}
 ARTIFACT = {"target": "mock", "sha256": "a" * 64}
@@ -47,6 +47,83 @@ CASES = {
 TEAM = SimpleNamespace(
     members=dict.fromkeys(["a", "b", "c", "lead", "worker", "expert", "owner"]), coordination={}
 )
+
+
+LOOP = """async def run(ctx, task):
+    for i in range(3):
+        text = await ctx.instruct('a',task,key='write')
+        audit = await ctx.audit('a','b',text['response'],['ok'],key='review')
+        if audit['branch']=='pass':
+            break
+    else:
+        return 'held'
+    await ctx.instruct('c','deliver',key='send')
+    return 'done'
+"""
+
+
+class RouteTests(unittest.IsolatedAsyncioTestCase):
+    async def trial(self, mode="custom", src=LOOP, **case):
+        fn, lines = checked(src)
+        return await simulate(fn, Fixture(TEAM, mode, case=case), lines)
+
+    async def test_loop(self):
+        result = await self.trial("revise_then_pass")
+        self.assertEqual(
+            [s["branch"] for s in result["steps"] if s["step"] == "review"], ["revise", "pass"]
+        )
+        self.assertEqual(result["terminal"], "done")
+        self.assertIsNone(result["matched"])
+        result = await self.trial(
+            "revise", expect={"counts": {"review": 3}, "forbid": ["send"], "terminal": "held"}
+        )
+        self.assertEqual(len(result["unvisited_lines"]), 1)
+        self.assertTrue(result["matched"])
+        with self.assertRaisesRegex(ValueError, "禁止"):
+            await self.trial(expect={"forbid": ["send"]})
+
+    async def test_independent_judgments(self):
+        src = """async def run(ctx,task):
+    for j in range(2):
+        await ctx.audit('a','b',task,['ok'])
+        await ctx.audit('a','c',task,['ok'])
+    return task
+"""
+        trace = await self.trial("revise_then_pass", src)
+        self.assertEqual(
+            [s["branch"] for s in trace["steps"]], ["revise", "revise", "pass", "pass"]
+        )
+
+    async def test_resume_and_exception(self):
+        result = await self.trial(
+            outcomes={"review": ["revise", "pass"]},
+            interrupt={"step": "review", "at": 2},
+            expect={"order": ["write", "review", "write", "review", "send"], "terminal": "done"},
+        )
+        self.assertEqual(result["replayed"], 3)
+        self.assertTrue(result["resumed"])
+        await self.trial(
+            outcomes={"review": ["error"]}, expect={"terminal": "exception", "forbid": ["send"]}
+        )
+        await self.trial(
+            src="""async def run(ctx,task):
+    try:
+        await ctx.instruct('a',task,key='write')
+    except ValueError:
+        return 'handled'
+    return 'unexpected'
+""",
+            outcomes={"write": ["error"]},
+            expect={"terminal": "handled"},
+        )
+        for c in (
+            {"interrupt": {"step": "none", "at": 1}},
+            {"outcomes": {"missing": ["revise"]}},
+            {"expect": {"other": 1}},
+            {"expect": {"terminal": "wrong"}},
+        ):
+            with self.assertRaises(ValueError):
+                await self.trial(**c)
 
 
 class PartTests(unittest.IsolatedAsyncioTestCase):

@@ -3,10 +3,12 @@
 import ast
 import asyncio
 import inspect
+import sys
 
 from .dialogue import PURPOSES
 from .library import overrides
 from .mock_operations import MockOperations
+from .mock_paths import InjectedError, Interrupted, PathTrace
 from .organization import Organization
 from .service_runtime import CONTRACTS
 from .workflows import STARTUP_REMOVED, Context, Team, workflow_path
@@ -127,6 +129,9 @@ _ALLOWED = (
     ast.NotEq,
     ast.Subscript,
     ast.Raise,
+    ast.Try,
+    ast.ExceptHandler,
+    ast.Pass,
     ast.Expr,
     ast.Not,
     ast.UnaryOp,
@@ -155,6 +160,14 @@ def checked(data):
     bound = 1
     for node in ast.walk(tree):
         ok = isinstance(node, _ALLOWED)
+        if isinstance(node, ast.ExceptHandler):
+            ok = (
+                isinstance(node.type, ast.Name)
+                and node.type.id == "ValueError"
+                and node.name is None
+            )
+            if ok:
+                node.type.id = "_InjectedError"
         if isinstance(node, ast.Attribute):
             ok = (
                 isinstance(node.value, ast.Name)
@@ -162,7 +175,7 @@ def checked(data):
                 and node.attr in _METHODS
             )
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            ok = node.id not in ("ctx", "range", "ValueError", "str", "run")
+            ok = node.id not in ("ctx", "range", "ValueError", "str", "run", "_InjectedError")
         if isinstance(node, ast.Call):
             ok = isinstance(node.func, ast.Attribute) or (
                 isinstance(node.func, ast.Name) and node.func.id in ("range", "ValueError", "str")
@@ -184,13 +197,17 @@ def checked(data):
         if not ok:
             raise ValueError(f"模擬対象外 {type(node).__name__} 行{getattr(node, 'lineno', 0)}")
     # Only the validated function, never module statements or user imports.
-    space = {"__builtins__": {"range": range, "str": str, "ValueError": ValueError}}
+    space = {
+        "_InjectedError": InjectedError,
+        "__builtins__": {"range": range, "str": str, "ValueError": ValueError},
+    }
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "<mock>", "exec"), space)  # noqa: S102
-    return space["run"]
+    return space["run"], {n.lineno for n in ast.walk(fn) if isinstance(n, ast.Await)}
 
 
 class Fixture:
-    def __init__(self, group, branch, role="secretary"):
+    def __init__(self, group, branch, role="secretary", case=None):
+        self.trace = PathTrace(branch, case or {})
         self.group = group
         self.role = role
         self.branch = branch
@@ -235,43 +252,66 @@ class Fixture:
         async def answer(*args, **kwargs):
             fn = getattr(Context, method)
             params = inspect.signature(fn).bind(self, *args, **kwargs).arguments
-            self.calls.append(method)
-            if method == "run":
-                self.validate(method, params)
-                if not isinstance(params["task"], str) or not params["task"].strip():
-                    raise ValueError("依頼文が必要です")
-                self.children.add(params["name"])
-                return {"job": len(self.calls), "state": "completed", "response": "mock"}
-            if method == "standard":
-                return await self._standard(*args, **kwargs)
-            return await fn(self, *args, **kwargs)
+            line = sys._getframe(1).f_lineno
+
+            async def execute(choice):
+                self.branch = choice
+                self.calls.append(method)
+                if method == "run":
+                    self.validate(method, params)
+                    if not isinstance(params["task"], str) or not params["task"].strip():
+                        raise ValueError("依頼文が必要です")
+                    self.children.add(params["name"])
+                    return {"job": len(self.calls), "state": "completed", "response": "mock"}
+                if method == "standard":
+                    return await self._standard(*args, **kwargs)
+                return await fn(self, *args, **kwargs)
+
+            return await self.trace.call(line, method, params, execute)
 
         return answer
 
 
-def mock(org, name, team, draft=False):
+async def simulate(fn, ctx, lines):
+    task = ctx.trace.case.get("task", "task")
+    try:
+        try:
+            output = await fn(ctx, task)
+        except Interrupted:
+            output = await fn(ctx, task)
+    except InjectedError:
+        output = "exception"
+    except (TypeError, KeyError, IndexError, NameError, AttributeError) as exc:
+        raise ValueError(f"{ctx.trace.mode} 模擬入出力の不一致 {exc}") from exc
+    return ctx.trace.finish(output, lines)
+
+
+def mock(org, name, team, draft=False, scenario=None):
     from .authoring import workflow_check
 
     if draft:
         org = Organization.load(org.base, draft=True)
     group = Team.load(org, team)
     info = workflow_check(org, name)
-    fn = checked(workflow_path(org, name).read_bytes())
+    fn, lines = checked(workflow_path(org, name).read_bytes())
     paths = {}
+    cases = {}
     children = set()
-    for branch in ("pass", "revise"):
-        ctx = Fixture(group, branch)
-        try:
-            output = asyncio.run(fn(ctx, "task"))
-        except (TypeError, KeyError, IndexError, NameError, AttributeError) as exc:
-            raise ValueError(f"{branch} 模擬入出力の不一致 {exc}") from exc
-        if type(output) is not str:
-            raise ValueError("戻り値には文字列が必要です")
-        paths[branch] = ctx.calls
+    modes = ["pass", "revise"]
+    if scenario is not None:
+        modes.append("custom")
+    for mode in modes:
+        ctx = Fixture(group, mode, case=scenario if mode == "custom" else None)
+        cases[mode] = asyncio.run(simulate(fn, ctx, lines))
+        if mode in ("pass", "revise"):
+            paths[mode] = ctx.calls
+        if mode == "revise" and any(s["branch"] == "revise" for s in ctx.trace.steps):
+            modes.append("revise_then_pass")
         children.update(ctx.children)
     return {
         **info,
         "paths": paths,
+        "cases": cases,
         "unexecuted_children": sorted(children),
         "acp_calls": 0,
         "unexecuted_overrides": sorted(overrides(org)),
