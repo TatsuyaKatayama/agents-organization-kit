@@ -104,5 +104,8 @@ def history(org, project, *, after=0, limit=50, body=False):
             row.pop("body")
         if row["usage"]:
             row["usage"] = json.loads(row["usage"])
+            row["work_result"] = row["usage"].pop("work_result", "unknown")
+            row["usage"].pop("observed_tools", None)
+            row["usage"].pop("tool_role", None)
         row.update(info)
     return rows

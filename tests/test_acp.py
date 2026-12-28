@@ -155,3 +155,36 @@ class AcpTest(OrganizationCase):
         )
         self.assertEqual(reply["state"], "cancelled")
         self.assertEqual(reply["stop_reason"], "permission_ambiguous")
+
+    def test_result_is_independent(self):
+        from unittest.mock import patch
+
+        async def turn(client, dep, cwd, task):
+            client.attempted = True
+            client.chunks.extend(["cannot proceed\n[RES", "ULT: blocked]\n"])
+            return "end_turn"
+
+        with patch("agokit.dispatch.turn", turn):
+            reply = self.ask()
+        self.assertEqual(reply["state"], "approval")
+        self.assertEqual(reply["work_result"], "blocked")
+        self.assertEqual(reply["response"], "cannot proceed")
+        self.assertEqual(self.run_cli("job", "show", str(reply["job"]))["work_result"], "blocked")
+        self.assertEqual(self.run_cli("usage")["turns"][0]["work_result"], "blocked")
+
+    def test_result_format(self):
+        from agokit.dialogue import work_result
+
+        for status in ("completed", "partial", "blocked", "waiting", "unknown"):
+            self.assertEqual(
+                work_result('{"ok":true}\r\n[RESULT: ' + status + "]\n"), (status, '{"ok":true}')
+            )
+        for bad in (
+            "",
+            "done",
+            "[RESULT: ok]",
+            "[RESULT: completed]\nmore",
+            "[RESULT: partial]\n[RESULT: completed]",
+            "inline [RESULT: blocked]",
+        ):
+            self.assertEqual(work_result(bad), ("unknown", bad))

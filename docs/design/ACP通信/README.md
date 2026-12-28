@@ -32,3 +32,7 @@
 ## ツール利用実績
 
 START-02。業務依頼送信後の tool_call と tool_call_update をターン内の呼出IDで集約する。KASの継続質問は除外する。標準の name または Kiro の toolId から識別し、タイトル・引数・結果本文・呼出IDは実績に保存しない。既存 acp_turns.usage にターン終了時の集計を記録する。計測による追加通信はない。[集計方法](../../manual/振り返りと改善.md#ツール利用実績)
+
+## 業務結果フラグ
+
+START-04。[末尾解析](../../../src/agokit/dialogue.py) は end_turn の回答だけを扱う。返却する response から有効な印を外し、work_result を付ける。元の回答は会話記録の既存の閲覧制限に従う。管理要求は元のJSON契約で照合する。状態は acp_turns.usage に保存し、job show と usage の turns から読める。未記録の旧ジョブは unknown。権限・決裁・再送の判断を追加しない。[書式](../../manual/業務運用.md#業務結果フラグ)

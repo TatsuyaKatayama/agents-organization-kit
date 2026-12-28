@@ -271,6 +271,9 @@ class Ledger:
         from .progress import report
 
         result = self._job(job)
+        turn = self.db.execute("SELECT usage FROM acp_turns WHERE job=?", (job,)).fetchone()
+        if turn:
+            result["work_result"] = json.loads(turn[0] or "{}").get("work_result", "unknown")
         progress = report(self, job)
         if progress is not None:
             result["progress"] = progress
