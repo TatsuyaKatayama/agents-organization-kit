@@ -6,13 +6,14 @@ import inspect
 
 from .dialogue import PURPOSES
 from .library import overrides
+from .mock_operations import MockOperations
 from .organization import Organization
 from .service_runtime import CONTRACTS
 from .workflows import STARTUP_REMOVED, Context, Team, workflow_path
 
 EXAMPLES = {
-    "consult": ('ctx.consult("peer", task)', "job state response"),
-    "instruction": ('ctx.instruct("author", task)', "job state response ref"),
+    "consult": ('ctx.consult("peer", task)', "job state response work_result"),
+    "instruction": ('ctx.instruct("author", task)', "job state response work_result ref"),
     "review": (
         'ctx.audit("author", "auditor", text, ["要求一致"])',
         "branch(pass/revise) review.checks",
@@ -130,7 +131,7 @@ _ALLOWED = (
     ast.Not,
     ast.UnaryOp,
 )
-_METHODS = {"instruct", "consult", "audit", "meeting", "run"}
+_METHODS = {"instruct", "consult", "audit", "meeting", "run", "standard"}
 
 
 def checked(data):
@@ -189,18 +190,17 @@ def checked(data):
 
 
 class Fixture:
-    def __init__(self, group, branch):
+    def __init__(self, group, branch, role="secretary"):
         self.group = group
+        self.role = role
         self.branch = branch
         self.calls = []
+        self.children = set()
 
-    def __getattr__(self, method):
-        async def answer(*args, **kwargs):
-            params = (
-                inspect.signature(getattr(Context, method)).bind(self, *args, **kwargs).arguments
-            )
-            self.calls.append(method)
-            for field in (
+    def validate(self, name, data):
+        roles = [
+            data[k]
+            for k in (
                 "recipient",
                 "role",
                 "chair",
@@ -208,44 +208,43 @@ class Fixture:
                 "reviewer",
                 "author",
                 "organizer",
-            ):
-                if field in params and params[field] not in self.group.members:
-                    raise ValueError(f"未登録の役割 {params[field]}")
-            if method in ("consult", "instruct", "run"):
-                text = params[
-                    {"consult": "question", "instruct": "instruction", "run": "task"}[method]
-                ]
-                if not isinstance(text, str) or not text.strip():
+                "inspector",
+            )
+            if k in data and data[k] is not None
+        ]
+        if name == "meeting":
+            roles.extend(data["members"])
+        for role in roles:
+            if role not in self.group.members and role != "secretary":
+                raise ValueError(f"未登録の役割 {role}")
+        if name == "instruction" and (
+            not isinstance(data["instruction"], str) or not data["instruction"].strip()
+        ):
+            raise ValueError("依頼文が必要です")
+
+    async def _simple(self, name, inputs, key, **options):
+        return await self._standard(key or f"step-{len(self.calls)}", name, inputs)
+
+    async def _standard(self, key, name, inputs, **options):
+        if any(value is not None for value in options.values()):
+            raise ValueError("外部の操作・権限関数は模擬対象外です")
+        ops = MockOperations(self.role, self.branch, len(self.calls), self.children, self.validate)
+        return await ops.run(key, name, inputs)
+
+    def __getattr__(self, method):
+        async def answer(*args, **kwargs):
+            fn = getattr(Context, method)
+            params = inspect.signature(fn).bind(self, *args, **kwargs).arguments
+            self.calls.append(method)
+            if method == "run":
+                self.validate(method, params)
+                if not isinstance(params["task"], str) or not params["task"].strip():
                     raise ValueError("依頼文が必要です")
-            if method == "audit":
-                items = params["conditions"]
-                if (
-                    params["author"] == params["reviewer"]
-                    or not isinstance(items, list)
-                    or not items
-                    or not all(isinstance(i, str) and i.strip() for i in items)
-                ):
-                    raise ValueError("審査役または条件が不正です")
-                return {
-                    "branch": self.branch,
-                    "review": {
-                        "checks": dict.fromkeys(items, "pass" if self.branch == "pass" else "fail")
-                    },
-                }
-            if method == "meeting":
-                people = params["members"]
-                if (
-                    not people
-                    or len(set(people)) != len(people)
-                    or not isinstance(people, list)
-                    or not set(people) <= self.group.members.keys()
-                ):
-                    raise ValueError("参加者が不正です")
-                return {"branch": "report", "minutes": {"text": "mock", "ref": "1"}, "record": {}}
-            reply = {"job": len(self.calls), "response": "mock", "state": "approval"}
-            if method == "instruct":
-                reply["ref"] = "1"
-            return reply
+                self.children.add(params["name"])
+                return {"job": len(self.calls), "state": "completed", "response": "mock"}
+            if method == "standard":
+                return await self._standard(*args, **kwargs)
+            return await fn(self, *args, **kwargs)
 
         return answer
 
@@ -259,6 +258,7 @@ def mock(org, name, team, draft=False):
     info = workflow_check(org, name)
     fn = checked(workflow_path(org, name).read_bytes())
     paths = {}
+    children = set()
     for branch in ("pass", "revise"):
         ctx = Fixture(group, branch)
         try:
@@ -268,4 +268,11 @@ def mock(org, name, team, draft=False):
         if type(output) is not str:
             raise ValueError("戻り値には文字列が必要です")
         paths[branch] = ctx.calls
-    return {**info, "paths": paths, "acp_calls": 0, "unexecuted_overrides": sorted(overrides(org))}
+        children.update(ctx.children)
+    return {
+        **info,
+        "paths": paths,
+        "unexecuted_children": sorted(children),
+        "acp_calls": 0,
+        "unexecuted_overrides": sorted(overrides(org)),
+    }
