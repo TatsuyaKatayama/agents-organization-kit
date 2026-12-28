@@ -116,6 +116,7 @@ async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None, a
             response = await bounded_prompt(client, conn, text, org, event)
             return (
                 not client.usage["model"].get("mismatch")
+                and not client.permission_ambiguous
                 and response.stop_reason == "end_turn"
                 and "".join(client.chunks).strip() == ANSWER
             )
@@ -131,7 +132,7 @@ class WorkspaceClient(ProbeClient):
         return response
 
 
-async def probe_workspace(org, target, project, trial, *, read_only=False):
+async def probe_workspace(org, target, project, trial, *, read_only=False, asset_path=None):
     """Both turns use a single real session, with the normal permission and metering rules."""
     from .ledger import connect
     from .metering import Meter
@@ -141,7 +142,17 @@ async def probe_workspace(org, target, project, trial, *, read_only=False):
     validate_id(trial)
     root = org.workspace(project)
     argv, remote = target.command, str(root)
-    if target.remote:
+    cwd = root
+    if target.native == "kiro":
+        from .harness import project_path
+
+        if not asset_path:
+            raise ValueError("KAS の配置定義を準備してください。")
+        remote = str(await asyncio.to_thread(project_path, target, root))
+        argv = await asyncio.to_thread(launch_at, target, asset_path)
+        if not target.remote and not wsl.distribution(target.command):
+            cwd = Path(asset_path)
+    elif target.remote:
         argv, remote = await asyncio.to_thread(hosts.launch, target.remote, argv, project)
     elif wsl.distribution(argv):
         argv, remote = await asyncio.to_thread(wsl.launch, argv, root)
@@ -153,7 +164,7 @@ async def probe_workspace(org, target, project, trial, *, read_only=False):
             spawn_agent_process(
                 client,
                 *argv,
-                cwd=root,
+                cwd=cwd,
                 use_unstable_protocol=True,
                 transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4194304},
             ) as (conn, _),
@@ -161,7 +172,10 @@ async def probe_workspace(org, target, project, trial, *, read_only=False):
             info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
             if info.protocol_version != PROTOCOL_VERSION:
                 raise ValueError("ACP バージョン不一致")
-            session = await conn.new_session(cwd=remote, mcp_servers=[])
+            if target.native == "kiro":
+                session = await new_session(conn, asset_path, target, native="kiro", project=remote)
+            else:
+                session = await conn.new_session(cwd=remote, mcp_servers=[])
             client.external_id = session.session_id
             await models.select(conn, info, session, client, target)
             if client.usage["model"].get("mismatch"):

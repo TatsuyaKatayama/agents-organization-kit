@@ -6,7 +6,7 @@ agokit は、複数のマシンや異なるハーネスで動く AI エージェ
 
 [ドキュメント案内](docs/README.md) · [基本設計](docs/architecture/設計原則.md) · [機能カタログ](docs/reference/機能カタログ.md) · [CLI 操作例集](docs/manual/CLI操作例.md) · [ワークフロー構築](docs/manual/ワークフロー構築.md) · [RTM](docs/RTM.md)
 
-> **試用時の注意**　この版はACPの権限要求に `allow_once` がある場合、該当セッションで毎回自動許可します。[動作条件](docs/design/ACP通信/README.md)を確認し、信頼できる隔離環境で試してください。
+> **試用時の注意**　この版は該当セッションで通常の一回許可が一意なら自動許可します。KASのネイティブ配布は[全組み込みツールが初期値](docs/manual/エージェント配置.md#kasのツール公開)です。[動作条件](docs/design/ACP通信/README.md)を確認し、信頼できる隔離環境で試してください。
 
 ## 経済組織論を活かした組織設計
 

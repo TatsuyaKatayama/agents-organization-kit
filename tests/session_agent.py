@@ -35,6 +35,7 @@ def main():
                 "stream": {},
                 "slow": {"sessionCapabilities": {"resume": {}}},
                 "cancel": {},
+                "question": {},
             }
             result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
         elif method == "session/new":
@@ -46,6 +47,28 @@ def main():
                 text("old-message")
             result = {}
         elif method == "session/prompt":
+            if mode == "question":
+                emit(
+                    {
+                        "id": 42,
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": "example",
+                            "toolCall": {"toolCallId": "question"},
+                            "options": [
+                                {"optionId": key, "name": key, "kind": "allow_once"}
+                                for key in ("keep-iterating", "cancel")
+                            ],
+                        },
+                    }
+                )
+                replies = [json.loads(next(sys.stdin)) for _ in range(2)]
+                assert any(r.get("method") == "session/cancel" for r in replies)
+                answer = next(r for r in replies if r.get("id") == 42)
+                assert answer["result"]["outcome"]["outcome"] == "cancelled"
+                # Even a peer reporting end_turn must not advance to approval.
+                emit({"id": req["id"], "result": {"stopReason": "end_turn"}})
+                continue
             message = req["params"]["prompt"][0]["text"]
             if resumed and "# 担当" in message:
                 raise ValueError("duplicate instructions")

@@ -81,6 +81,7 @@ class SetupService:
                 "runtime": target.runtime,
                 "model": target.model,
                 "delivery": bool(target.delivery),
+                **target.harness_summary(),
             }
         teams = {}
         for path in sorted((candidate.root / "teams").glob("*.yaml")):

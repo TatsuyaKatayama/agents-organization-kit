@@ -345,6 +345,7 @@ class Bootstrap:
                 }
                 hosts_seen = {}
                 for name, target in self.targets.items():
+                    delivery.verify_tools(plan, target)
                     identity = (
                         target.remote["address"]
                         if target.remote
@@ -450,7 +451,12 @@ class Bootstrap:
         try:
             result = asyncio.run(
                 probes.probe_workspace(
-                    self.org, self.targets[name], self.project, event, read_only=mode == "read"
+                    self.org,
+                    self.targets[name],
+                    self.project,
+                    event,
+                    read_only=mode == "read",
+                    asset_path=self.staged[name],
                 )
             )
         except (OSError, ValueError, RuntimeError, OnHold) as exc:

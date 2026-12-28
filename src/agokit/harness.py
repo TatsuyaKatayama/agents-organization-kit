@@ -32,6 +32,23 @@ def kind(command):
     return None
 
 
+def kiro_tools(config):
+    """A missing list selects built-ins. Never widen an explicit empty list."""
+    if not isinstance(config, dict) or config.keys() - {"tools"}:
+        raise ValueError("harness には tools を指定してください。")
+    tools = config.get("tools", ["@builtin"])
+    if (
+        not isinstance(tools, list)
+        or not all(t in ("read", "write", "shell", "web", "subagent", "@builtin") for t in tools)
+        or len(set(tools)) != len(tools)
+        or ("@builtin" in tools and len(tools) != 1)
+    ):
+        raise ValueError(
+            "harness.tools は '@builtin' または read, write, shell, web, subagent のリストです。"
+        )
+    return tuple(tools)
+
+
 def launch_at(target, path):
     """Start the configured command at an already verified native directory."""
     if target.remote:
@@ -68,6 +85,7 @@ def files(root, target, native):
             "name": role,
             "description": target.agent,
             "prompt": target.instructions,
+            "tools": target.harness_tools,
             "resources": ["skill://" + key for key in target.skills],
         }
         yield f".kiro/agents/{role}.json", json.dumps(config, ensure_ascii=False).encode()
@@ -98,7 +116,7 @@ async def new_session(conn, cwd, target, *, native=None, project=None):
     options = {}
     if native == "kiro":
         options["kiro"] = {"modeId": "agokit-" + target.agent}
-    elif native == "codex" and project:
+    if native in ("codex", "kiro") and project:
         options["additional_directories"] = [project]
     session = await conn.new_session(cwd=cwd, mcp_servers=[], **options)
     verify_role(session, target, native)

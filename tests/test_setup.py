@@ -90,6 +90,8 @@ class SetupTest(OrganizationCase):
     agent: checker
     distribution: Ubuntu
     executable: /home/example/bin/kiro-cli
+    delivery: true
+    harness: {tools: [read]}
 teams:
   qa:
     roles: {reviewer: checker}
@@ -97,5 +99,6 @@ teams:
         with patch("subprocess.run") as spawn:
             plan = self.run_cli("setup")
             spawn.assert_not_called()
+        self.assertEqual(plan["deployments"]["kas-wsl"]["harness_tools"], ["read"])
         self.assertEqual(plan["deployments"]["kas-wsl"]["host"], "local")
         self.assertIn("qa", plan["held"])

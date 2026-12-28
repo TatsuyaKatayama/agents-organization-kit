@@ -1,8 +1,10 @@
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import yaml
+from acp.schema import PermissionOption
 from test_cli import OrganizationCase
 
 from agokit.dispatch import ActivityClient
@@ -107,3 +109,49 @@ class AcpTest(OrganizationCase):
         self.assertEqual(outcome.outcome.outcome, "cancelled")
         events = self.run_cli("job", "show", self.parent)["events"]
         self.assertEqual(events[-1]["note"], "permission_cancelled")
+
+    def test_permission_choices(self):
+        def option(key, kind="allow_once"):
+            return PermissionOption(option_id=key, name=key, kind=kind)
+
+        def send(keys, session="s"):
+            return asyncio.run(client.request_permission(session, None, keys)).outcome
+
+        for choices in (
+            ["cancel", "keep-iterating"],
+            ["keep-iterating", "cancel"],
+            ["a", "b"],
+            ["keep-iterating"],
+        ):
+            client = ActivityClient(
+                Organization.load(self.root), int(self.session), int(self.parent)
+            )
+            client.external_id = "s"
+            client.connection = AsyncMock()
+            ordinary = [
+                option("deny", "reject_once"),
+                option("accept"),
+                option("always", "allow_always"),
+            ]
+            self.assertEqual(send(ordinary, "other").outcome, "cancelled")
+            self.assertEqual(send(ordinary).option_id, "accept")
+            client.connection.cancel.assert_not_called()
+            self.assertEqual(send([option(k) for k in choices]).outcome, "cancelled")
+            self.assertEqual(send(ordinary).outcome, "cancelled")
+            client.connection.cancel.assert_awaited_once_with(session_id="s")
+            events = self.run_cli("job", "show", self.parent)["events"]
+            self.assertEqual(events[-1]["note"], "permission_ambiguous")
+
+    def test_ambiguous_choice_cancels_turn(self):
+        self.change_runtime(
+            [
+                sys.executable,
+                str(Path(__file__).with_name("session_agent.py").resolve()),
+                "question",
+            ]
+        )
+        reply = self.run_cli(
+            "ask", "checker-local", "confirm", "--project", "test", "--timeout", "10", exit_code=1
+        )
+        self.assertEqual(reply["state"], "cancelled")
+        self.assertEqual(reply["stop_reason"], "permission_ambiguous")
