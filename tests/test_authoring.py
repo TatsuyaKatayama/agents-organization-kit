@@ -143,7 +143,7 @@ class AuthoringTest(OrganizationCase):
         path.write_text("def broken")
         self.run_cli("workflow", "check", "probe", error=True)
 
-    def test_member_guidance_and_startup(self):
+    def test_member_guidance_and_deployment(self):
         self.run_cli(
             "agent",
             "add",
@@ -179,7 +179,7 @@ class AuthoringTest(OrganizationCase):
         self.assertNotIn("Private", str(result))
         for topic, term in (
             ("design", "分業"),
-            ("deploy", "ctx.startup"),
+            ("deploy", "team lookup"),
             ("team", "team lookup"),
             ("jobs", "work_result"),
             ("improve", "usage --tools"),
