@@ -123,6 +123,7 @@ class ContinuationTest(OrganizationCase):
         reply = self.first("tools")
         view = self.run_cli("usage", "--tools", "--agent", "checker", "--days", "1")
         a, b = view["tools"]
+        self.assertEqual((a["kind"], b["kind"]), ("read", "execute"))
         self.assertEqual((a["name"], a["completed"], a["count"]), ("read_file", 1, 1))
         self.assertEqual((b["name"], b["failed"]), (None, 1))
         self.assertNotIn("SECRET", json.dumps(view))
