@@ -147,10 +147,18 @@ class Deployment:
     def native(self):
         return (self.delivery or {}).get("harness")
 
-    def prompt(self, task: str):
+    def prompt(self, task: str, *, contacts=None):
+        context = ""
+        if contacts:
+            context = "関係者（役割と公開責務） " + json.dumps(
+                contacts, ensure_ascii=False, separators=(",", ":")
+            )
         if self.native:
-            return task
+            return f"{context}\n{task}" if context else task
         parts = [f"# 担当 {self.agent}\n{self.instructions}"]
+        # Peers may persist everything from the last skill heading up to the task.
+        if context:
+            parts.append(f"# {context}")
         parts.extend(f"# 共有スキル {key}\n{body}" for key, body in self.skills.items())
         parts.append(f"# 今回の依頼\n{task}")
         return "\n\n".join(parts)

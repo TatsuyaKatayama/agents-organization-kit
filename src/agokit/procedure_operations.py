@@ -2,7 +2,7 @@
 
 import json
 
-from . import dispatch, workflow_gate
+from . import directory, dispatch, workflow_gate
 from .designs import ProjectRoute
 from .ledger import connect, read_only
 from .library import field, require
@@ -52,6 +52,9 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
                 project,
                 prompt,
                 command_id=key,
+                contacts=directory.participants(
+                    org, team, role, who, "meeting" if name == "meeting" else operation, data
+                ),
                 route=route,
                 route_role=who,
                 check=options.get("check"),

@@ -47,6 +47,7 @@ class ActivityClient:
         self.calls = Calls()
         self.permission_ambiguous = False
         self.connection = None
+        self.contacts = None
 
     async def auth_status_update(self, state, **kwargs):
         self.record("auth_status_update")
@@ -182,7 +183,7 @@ async def _turn(client, deployment, cwd, task, connected):
                 conn, agent_cwd, deployment, native=native, project=project
             )
             client.external_id = session.session_id
-            prompt = deployment.prompt(task)
+            prompt = deployment.prompt(task, contacts=client.contacts)
         client.connection_stage = "model"
         await models.select(conn, info, session, client, deployment)
         connected()
@@ -272,6 +273,7 @@ async def ask(
     route=None,
     route_role=None,
     bridge=None,
+    contacts=None,
 ):
     progress.effective_timeout(timeout, parent_deadline, datetime.now(UTC))
     from .bridge import GuidanceHold
@@ -320,6 +322,7 @@ async def ask(
             now = datetime.now(UTC)
             timeout = progress.effective_timeout(timeout, parent_deadline, now)
         client = ActivityClient(org, session, job)
+        client.contacts = contacts
         client.business_task = business_task
         client.restricted = bool(bridge and bridge.policy is not None)
         client.check = check

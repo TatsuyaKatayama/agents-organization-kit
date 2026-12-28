@@ -20,22 +20,25 @@ class Calls:
         key = update.tool_call_id
         if key in self.questions:
             return
-        row = self.calls.setdefault(key, {"name": None, "status": "unknown", "at": now()})
+        row = self.calls.setdefault(key, {"name": None, "kind": None, "status": "unknown"})
+        row["at"] = now()
         meta = (update.field_meta or {}).get("kiro")
         name = update.name or (meta.get("toolId") if isinstance(meta, dict) else None)
-        if isinstance(name, str) and re.fullmatch(r"[\w.@:-]{1,120}", name):
-            row["name"] = name
+        for field, value in (("name", name), ("kind", update.kind)):
+            if isinstance(value, str) and re.fullmatch(r"[\w.@:-]{1,120}", value):
+                row[field] = value
         if update.status in ("completed", "failed", "cancelled"):
             row["status"] = update.status
 
     def summary(self, cancelled):
         groups = {}
         for row in self.calls.values():
-            key = row["name"]
+            key = row["name"], row["kind"]
             item = groups.setdefault(
                 key,
                 {
-                    "name": key,
+                    "name": key[0],
+                    "kind": key[1],
                     "last": row["at"],
                     "completed": 0,
                     "failed": 0,
@@ -61,7 +64,7 @@ def report(turns, days):
         if not t["calls"]:
             missing += 1
         for call in t["calls"] or []:
-            key = (t["agent"], t["deployment"], t["role"], call["name"])
+            key = (t["agent"], t["deployment"], t["role"], call["name"], call.get("kind"))
             row = groups.setdefault(
                 key,
                 {
@@ -69,6 +72,7 @@ def report(turns, days):
                     "deployment": key[1],
                     "role": key[2],
                     "name": key[3],
+                    "kind": key[4],
                     "last": call["last"],
                     "count": 0,
                 },

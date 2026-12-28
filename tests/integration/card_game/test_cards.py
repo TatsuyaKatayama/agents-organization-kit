@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from agokit.coordination import delegate, vote
+from agokit.deployment import Deployment
 from agokit.dispatch import ask, resume_session
 from agokit.environments import run_tool
 from agokit.ledger import connect
@@ -202,6 +203,23 @@ class CardTests(unittest.TestCase):
                 self.assertEqual([r["state"] for r in rows], [state, state])
                 self.assertTrue(all(s["closed_at"] for s in sessions))
                 self.assertFalse((self.org.workspace(fault) / "selection.json").exists())
+
+    def test_contacts_never_enter_saved_skills(self):
+        deal(self.org, "case", CARDS)
+        task = json.dumps({"op": "relay", "reports": [{"player": "A", "value": 9}]})
+        target = Deployment.load(self.org, "B")
+        contacts = {"A": "前の担当"}
+        self.assertIn("前の担当", target.prompt(task, contacts=contacts))
+        first = asyncio.run(ask(self.org, "B", "case", task, contacts=contacts, timeout=10))
+        saved = self.org.workspace("case") / ".hands/B" / first["external_id"]
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), target.skills)
+        second = asyncio.run(resume_session(self.org, first["session"], task, timeout=10))
+        self.assertEqual(second["mode"], "load")
+        for result in (first, second):
+            self.assertEqual(
+                [x["player"] for x in json.loads(result["response"])["reports"]], ["A", "B"]
+            )
+        self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), target.skills)
 
     def test_restore_session_after_new_deal(self):
         deal(self.org, "case", CARDS)

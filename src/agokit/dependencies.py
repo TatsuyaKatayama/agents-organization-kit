@@ -410,7 +410,7 @@ def build(
     return plan
 
 
-def inspect_plan(org, name, team=None, candidate=None):
+def inspect_plan(org, name, team=None, candidate=None, *, role="secretary"):
     from contextlib import nullcontext
 
     from .ledger import read_only
@@ -418,4 +418,4 @@ def inspect_plan(org, name, team=None, candidate=None):
     with (
         read_only(org) if (org.base / ".agokit" / "management.db").exists() else nullcontext(None)
     ) as db:
-        return build(db, org, name, team, candidate=candidate)
+        return build(db, org, name, team, candidate=candidate, role=role)

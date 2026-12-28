@@ -45,6 +45,8 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                     role,
                     (RESUME_PROMPT if interrupted else "") + prompt,
                     relation=relation,
+                    operation=op,
+                    participants=inputs,
                     check=check,
                     **(transport or {}),
                 )

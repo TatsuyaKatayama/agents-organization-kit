@@ -10,8 +10,8 @@ description: agokit の秘書が案件の開始、委託、進捗確認、異常
 ## 開始と委託
 
 - 目的、成果物、受入条件、期限、予算、判断者を確認。project list で案件を選び、進行中の親IDと担当を確認する。新規だけ project create を使う。
-- 秘書が役割と最初の業務手順を設計する。team show で委任・相談先を確認。既存手順を優先し、不足分だけ workflow parts で探し workflow create で組む。独立審査を選んだ場合は design review-organization を参照する。
-- 管理構成では配布・接続試験・承認版の適用を確認。start 後に service.state が ready か確認し、配置先で各担当の役割、相談先、入出力と権限を照合する。受付世代のない単発運用では常駐を前提にしない。
+- 秘書が役割と最初の業務手順を設計する。team show で委任・相談先を確認。既存手順を優先し、不足分だけ workflow parts で探し workflow create で組む。作成・変更時は guide workflow で検証する。独立審査を選んだ場合は design review-organization を参照する。
+- 管理構成では配布・接続試験・承認版の適用を確認。start 後に service.state が ready か確認する。受付世代のない単発運用では常駐を前提にしない。
 - 手順を選び service submit で委託し、返った実行IDを記録する。担当には対象版と必要箇所を示す。同じ領域なら参照先を渡し、別ホストでは読める資料と省略範囲を明示する。
 
 ## 進捗と異常
@@ -33,9 +33,9 @@ description: agokit の秘書が案件の開始、委託、進捗確認、異常
 |---|---|
 | design | 設立前の組織設計、任意の独立審査 |
 | dacum | 業務分析の型とJSON例 |
-| workflow | 標準部品の型、手順作成、任意の模擬確認 |
+| workflow | 標準部品の型、手順作成、作成・変更時の模擬確認 |
 | team | 担当の追加、組織照会、親子手順、決裁 |
-| deploy | マシン配布、組織立ち上げ、能力確認 |
+| deploy | マシン配布、設定照合、起動確認 |
 | service | 起動、委託、会議依頼、予算超過、中断、終了 |
 | jobs | 手動ジョブ、単発依頼、会話継続 |
 | quality | スキル更新と品質比較 |
