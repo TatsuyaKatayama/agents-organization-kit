@@ -1,5 +1,8 @@
+import asyncio
 import subprocess
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import PureWindowsPath
+from threading import Barrier
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
@@ -7,7 +10,8 @@ from unittest.mock import AsyncMock, patch
 from acp import PROTOCOL_VERSION
 from test_cli import OrganizationCase
 
-from agokit import wsl
+from agokit import dispatch, wsl
+from agokit.organization import Organization
 
 PREFIX = ["wsl.exe", "--distribution", "test-linux"]
 EXEC = ["--exec", "/opt/kiro-cli", "acp", "--agent-engine", "v3", "--auth-method", "cli"]
@@ -15,6 +19,63 @@ REMOTE = "/drives/c/案件 A/workspaces/demo"
 
 
 class WslCommandTest(TestCase):
+    def test_parallel_start_and_fresh_resume(self):
+        cwd = PureWindowsPath(r"C:\案件 A\workspaces\demo")
+        joined = Barrier(3, timeout=5)
+
+        class Shared(Future):
+            def result(self):
+                joined.wait()
+                return super().result(timeout=5)
+
+        def first(*args):
+            joined.wait()
+            return REMOTE
+
+        with (
+            patch("agokit.wsl.Future", Shared),
+            patch("agokit.wsl._query", side_effect=first) as query,
+            ThreadPoolExecutor(max_workers=3) as pool,
+        ):
+            commands = [
+                PREFIX + EXEC,
+                ["wsl.exe", "-d", "Test-Linux", "-e", "/bin/other"],
+                PREFIX + EXEC,
+            ]
+            calls = [pool.submit(wsl.launch, cmd, cwd) for cmd in commands]
+            for cmd, call in zip(commands, calls, strict=True):
+                self.assertEqual(call.result(), ([*cmd[:3], "--cd", REMOTE, *cmd[3:]], REMOTE))
+            query.assert_called_once()
+            query.side_effect = None
+            query.return_value = "/new/mount"
+            self.assertEqual(wsl.launch(PREFIX + EXEC, cwd)[1], "/new/mount")
+            self.assertEqual(query.call_count, 2)
+
+    def test_timeout_does_not_retry_or_poison_next_run(self):
+        cwd = PureWindowsPath(r"C:\demo")
+        with patch("agokit.wsl.subprocess.run") as run:
+            run.side_effect = subprocess.TimeoutExpired("wsl.exe", 15)
+            with self.assertRaisesRegex(wsl.WslError, "15 秒でタイムアウト"):
+                wsl.launch(PREFIX + EXEC, cwd)
+            run.assert_called_once()
+            run.side_effect = None
+            run.return_value.stdout = b"/mnt/c/demo"
+            self.assertEqual(wsl.launch(PREFIX + EXEC, cwd)[1], "/mnt/c/demo")
+
+    def test_distributions_start_independently(self):
+        both = Barrier(2, timeout=5)
+
+        def translate(argv, *args):
+            both.wait()
+            return "/" + argv[2]
+
+        with patch("agokit.wsl._query", translate), ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [
+                pool.submit(wsl.launch, ["wsl.exe", "-d", name, *EXEC], PureWindowsPath(r"C:\demo"))
+                for name in ("a", "b")
+            ]
+            self.assertEqual([call.result()[1] for call in calls], ["/a", "/b"])
+
     def test_workspace_is_one_argument_on_both_sides(self):
         cwd = PureWindowsPath(r"C:\案件 A\workspaces\demo")
         with patch("agokit.wsl.subprocess.run") as run:
@@ -45,6 +106,34 @@ class WslDeploymentTest(OrganizationCase):
         self.run_cli("runtime", "add", "kiro", "--command", *PREFIX, *EXEC)
         self.run_cli("deployment", "add", "worker", "--agent", "checker", "--runtime", "kiro")
         self.run_cli("project", "create", "demo")
+
+    def test_delivered_roles_start_wsl_before_transfer(self):
+        client = SimpleNamespace(org=Organization.load(self.root))
+        receipt = {"path": "/assets/role", "binary": "verified"}
+        for native, cwd in [(None, REMOTE), ("kiro", REMOTE + "/.agokit-roles/role")]:
+            target = SimpleNamespace(
+                command=PREFIX + EXEC, native=native, remote=None, delivery=True
+            )
+
+            def transfer(org, deployment, workspace):
+                query.assert_called_once()
+                self.assertEqual(
+                    str(workspace) if workspace else None, REMOTE if deployment.native else None
+                )
+                return receipt["path"]
+
+            with (
+                self.subTest(native=native),
+                patch("agokit.delivery.ensure", return_value=receipt),
+                patch("agokit.delivery.transfer", transfer),
+                patch("agokit.probes.executable_hash", return_value="verified"),
+                patch("agokit.wsl._query", return_value=REMOTE) as query,
+                patch("agokit.dispatch.spawn_agent_process", side_effect=InterruptedError) as spawn,
+            ):
+                with self.assertRaises(InterruptedError):
+                    asyncio.run(dispatch.turn(client, target, client.org.workspace("demo"), "test"))
+                query.assert_called_once()
+                self.assertEqual(list(spawn.call_args.args[1:]), [*PREFIX, "--cd", cwd, *EXEC])
 
     @patch("agokit.wsl.subprocess.run")
     def test_probe_and_session_use_resolved_command(self, run):
