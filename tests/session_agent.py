@@ -56,6 +56,7 @@ def main():
                         "title": "SECRET",
                         "rawInput": {"secret": "SECRET"},
                         "_meta": {"kiro": {"toolId": "read_file"}},
+                        "kind": "read",
                     }
                 )
                 for _ in range(2):
@@ -71,6 +72,7 @@ def main():
                         "sessionUpdate": "tool_call",
                         "toolCallId": "2",
                         "title": "SECRET",
+                        "kind": "execute",
                         "status": "failed",
                     }
                 )
