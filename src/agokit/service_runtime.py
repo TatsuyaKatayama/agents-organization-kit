@@ -291,6 +291,8 @@ async def execute(org, row):
         )
 
     async def consult(params, opid):
+        from .directory import participants
+
         group = Team.load(org, field(spec, "team"))
         with read_only(org) as db:
             group = project_team(db, group, project)
@@ -307,6 +309,7 @@ async def execute(org, row):
                 field(params, "question"),
                 command_id=opid,
                 route_role=role,
+                contacts=participants(org, group, initiator, role, "consult", params),
             )
         except Exception as exc:
             raise RuntimeError("相談の送信を照合してください") from exc

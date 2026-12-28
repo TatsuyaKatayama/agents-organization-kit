@@ -8,7 +8,7 @@ import yaml
 
 from .deployment import Deployment, command, environment, skill_texts
 from .organization import validate_id
-from .workflows import Team, workflow_path
+from .workflows import STARTUP_REMOVED, Team, workflow_path
 
 
 def create(org, folder, name, text, extension="yaml"):
@@ -155,6 +155,15 @@ def workflow_check(org, name):
     ]
     if len(functions) != 1 or len(functions[0].args.args) != 2:
         raise ValueError("async def run(ctx, task) が必要です。")
+    ctx_name = functions[0].args.args[0].arg
+    for node in ast.walk(functions[0]):
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr == "startup"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == ctx_name
+        ):
+            raise ValueError(f"{path.name}:{node.lineno}: {STARTUP_REMOVED}")
     from .dependencies import inspect_plan
 
     plan = inspect_plan(org, name)

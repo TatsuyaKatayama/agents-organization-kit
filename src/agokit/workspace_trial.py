@@ -119,6 +119,27 @@ def sample(root, key, submit, expected=None):
     return True
 
 
+def trial(target, root, key, submit, expected=None):
+    """Optional isolated file probe for developers, independent of team startup."""
+    import subprocess
+
+    from . import hosts
+
+    if not target.remote:
+        return sample(root, key, submit, expected)
+    code = Path(__file__).read_text(encoding="utf8")
+    argv, _ = hosts.launch(target.remote, ["python3", "-I", "-c", code], root.name)
+    result = subprocess.run(
+        argv,
+        input=json.dumps({"key": key, "submit": submit, "expected": expected}),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return json.loads(result.stdout)
+
+
 if __name__ == "__main__":
     import sys
 

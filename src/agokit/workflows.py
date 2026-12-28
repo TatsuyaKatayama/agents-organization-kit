@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import checkpoints, coordination
+from . import checkpoints, coordination, directory
 from .dependencies import DependencyHold, build, sha
 from .dependencies import check as dependency_check
 from .deployment import Deployment, definition
@@ -17,6 +17,11 @@ from .mediation import WorkflowManager
 from .organization import Organization, validate_id
 from .permissions import PermissionManager
 from .progress import DEFAULT_TIMEOUT
+
+STARTUP_REMOVED = (
+    "ctx.startup は廃止しました。配属確認とその結果分岐を外し、"
+    "配置は setup、関係者は ctx.organization_lookup で確認してください。"
+)
 
 
 @dataclass(frozen=True)
@@ -219,11 +224,8 @@ class Context:
         with read_only(self.org) as db:
             return lookup(db, team, self.role, query)
 
-    async def startup(self, checks, *, key="startup", probes=None):
-        """Compose role-scoped contact lookup and one consult per selected member."""
-        from .startup import startup
-
-        return await startup(self, checks, key, probes)
+    async def startup(self, *args, **kwargs):
+        raise ValueError(STARTUP_REMOVED)
 
     async def consult(
         self,
@@ -307,6 +309,8 @@ class Context:
         check=None,
         bridge=None,
         relation="consult",
+        operation="consult",
+        participants=None,
     ):
         current = self._current()
         coordination.allow(current, relation, self.role, role)
@@ -344,6 +348,9 @@ class Context:
             check=authorize,
             route=self.route,
             route_role=role,
+            contacts=directory.participants(
+                self.org, current, self.role, role, operation, participants or {}
+            ),
             bridge=bridge,
         )
 

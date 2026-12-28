@@ -7,6 +7,27 @@ def members(org, team):
     return {r: team.agent(org, r) for r in ("secretary", *team.members)}
 
 
+def responsibility(org, agent):
+    header, _ = read_markdown(org.root / "agents" / (agent + ".md"))
+    text = header.get("description")
+    return text[:240] if isinstance(text, str) else None
+
+
+def participants(org, team, sender, recipient, operation, inputs):
+    """Only public roles involved in this step. Routing is authorized separately."""
+    roles = [sender]
+    if operation == "review":
+        roles.append(inputs.get("author"))
+    elif operation in ("opinion", "proposal", "chair", "minutes", "meeting"):
+        roles.extend(inputs.get(k) for k in ("organizer", "chair", "recorder", "decision_maker"))
+        roles.extend(inputs.get("members", []))
+    return {
+        role: responsibility(org, team.agent(org, role))
+        for role in dict.fromkeys(roles)
+        if role != recipient and (role == "secretary" or role in team.members)
+    }
+
+
 def lookup(db, team, role, query="contacts", *, agents=None):
     org = db.org
     agents = agents or members(org, team)
@@ -16,12 +37,10 @@ def lookup(db, team, role, query="contacts", *, agents=None):
     if query.startswith("member:"):
         member = query.partition(":")[2]
         agent = team.agent(org, member)
-        header, _ = read_markdown(org.root / "agents" / (agent + ".md"))
-        text = header.get("description")
         return {
             "role": member,
             "agent": agent,
-            "responsibility": text[:240] if isinstance(text, str) else None,
+            "responsibility": responsibility(org, agent),
         }
     if query not in ("contacts", "supervisors", "reports", "consult", "delegate", "approver"):
         raise ValueError(
