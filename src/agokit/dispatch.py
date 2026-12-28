@@ -120,7 +120,11 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
 
         argv, agent_cwd = await asyncio.to_thread(launch, deployment.remote, argv, cwd.name)
     elif wsl.distribution(argv):
-        argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
+        if deployment.delivery:
+            agent_cwd = str(workspace)
+            argv = harness.launch_at(deployment, agent_cwd)
+        else:
+            argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
     async with spawn_agent_process(
         client,
         *argv,

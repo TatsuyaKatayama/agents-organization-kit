@@ -218,12 +218,13 @@ def preflight(org, target, project=None):
     with read_only(org) as ledger:
         row = ensure(ledger, target)
     try:
+        local_wsl = not target.remote and wsl.distribution(target.command)
         workspace = (
             harness.project_path(target, org.workspace(project))
-            if target.native and project
+            if (target.native or local_wsl) and project
             else None
         )
-        path = transfer(org, target, workspace=workspace)
+        path = transfer(org, target, workspace=workspace if target.native else None)
         if path != row["path"] or probes.executable_hash(target) != row["binary"]:
             raise ValueError("配布先の実体が変わりました。")
     except (ValueError, OSError) as exc:
