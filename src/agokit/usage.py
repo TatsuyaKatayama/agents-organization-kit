@@ -129,7 +129,9 @@ def save(db, session, mode, usage):
     )
 
 
-def report(org, project=None, agent=None, session=None):
+def report(org, project=None, agent=None, session=None, *, tools=False, days=None):
+    if days is not None and not tools:
+        raise ValueError("期間指定には --tools が必要です。")
     with connect(org) as db:
         root = None
         if session is not None:
@@ -139,6 +141,25 @@ def report(org, project=None, agent=None, session=None):
             if not found:
                 raise ValueError("対象の ACP 利用記録がありません。")
             root = found[0]
+        if tools:
+            from .tool_usage import report as tool_report
+
+            rows = db.rows(
+                """SELECT s.agent,s.opened_at,r.deployment,t.usage
+                FROM acp_turns t JOIN sessions s ON s.id=t.session JOIN acp_runs r ON r.session=t.session
+                WHERE (? IS NULL OR s.project=?) AND (? IS NULL OR s.agent=?)
+                AND (? IS NULL OR t.root=?) ORDER BY t.session""",
+                project,
+                project,
+                agent,
+                agent,
+                root,
+                root,
+            )
+            for row in rows:
+                data = json.loads(row.pop("usage") or "{}")
+                row.update(calls=data.get("observed_tools"), role=data.get("tool_role"))
+            return tool_report(rows, days)
         turns = db.rows(
             """SELECT t.session,t.root,t.job,t.mode,t.usage,s.agent,s.project
                FROM acp_turns t JOIN sessions s ON s.id=t.session
@@ -162,6 +183,8 @@ def summarize(turns):
     reported = 0
     for turn in turns:
         info = json.loads(turn.pop("usage") or "{}")
+        info.pop("observed_tools", None)
+        info.pop("tool_role", None)
         turn.update(info)
         if "credits" in info:
             credits.append(Decimal(info["credits"]))

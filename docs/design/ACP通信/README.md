@@ -28,3 +28,7 @@
 ## 参照
 
 [操作](../../manual/CLI操作例.md) · [RTM](../../rtm/横断要件.md) · [dispatch](../../../src/agokit/dispatch.py) · [models](../../../src/agokit/models.py) · [runtime](../../../src/agokit/runtime.py) · [試験](../../../tests/test_session_usage.py)
+
+## ツール利用実績
+
+START-02。業務依頼送信後の tool_call と tool_call_update をターン内の呼出IDで集約する。KASの継続質問は除外する。標準の name または Kiro の toolId から識別し、タイトル・引数・結果本文・呼出IDは実績に保存しない。既存 acp_turns.usage にターン終了時の集計を記録する。計測による追加通信はない。[集計方法](../../manual/振り返りと改善.md#ツール利用実績)

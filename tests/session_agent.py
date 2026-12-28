@@ -36,6 +36,7 @@ def main():
                 "slow": {"sessionCapabilities": {"resume": {}}},
                 "cancel": {},
                 "question": {},
+                "tools": {},
             }
             result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
         elif method == "session/new":
@@ -47,6 +48,32 @@ def main():
                 text("old-message")
             result = {}
         elif method == "session/prompt":
+            if mode == "tools":
+                update(
+                    {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "1",
+                        "title": "SECRET",
+                        "rawInput": {"secret": "SECRET"},
+                        "_meta": {"kiro": {"toolId": "read_file"}},
+                    }
+                )
+                for _ in range(2):
+                    update(
+                        {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "1",
+                            "status": "completed",
+                        }
+                    )
+                update(
+                    {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "2",
+                        "title": "SECRET",
+                        "status": "failed",
+                    }
+                )
             if mode == "question":
                 emit(
                     {

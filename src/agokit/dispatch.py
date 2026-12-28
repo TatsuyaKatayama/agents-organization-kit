@@ -21,6 +21,7 @@ from .environments import require_environment
 from .ledger import connect
 from .metering import BeforeSend, Meter, ResponseOverflow, bounded_prompt
 from .organization import Organization
+from .tool_usage import Calls
 
 
 class ActivityClient:
@@ -43,6 +44,7 @@ class ActivityClient:
         self.bridge = None
         self.check = None
         self.route = None
+        self.calls = Calls()
         self.permission_ambiguous = False
         self.connection = None
 
@@ -54,6 +56,7 @@ class ActivityClient:
             once = [opt.option_id for opt in options if opt.kind == "allow_once"]
             # KAS also transports questions (cancel / keep-iterating) as allow_once.
             if len(once) > 1 or any(key in ("cancel", "keep-iterating") for key in once):
+                self.calls.question(tool_call)
                 self.permission_ambiguous = True
                 self.record("permission_ambiguous")
                 if self.connection is not None:
@@ -74,6 +77,8 @@ class ActivityClient:
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
+        if self.attempted and update.session_update in ("tool_call", "tool_call_update"):
+            self.calls.observe(update)
         models.observe(self, update)
         meta = getattr(update, "field_meta", None) or {}
         self.meter.metadata(meta.get("kiro"), self.usage)
@@ -359,7 +364,13 @@ async def ask(
             raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
         finally:
             with connect(org) as ledger:
-                usage.save(ledger, session, client.mode, client.usage)
+                calls = client.calls.summary(state == "cancelled")
+                usage.save(
+                    ledger,
+                    session,
+                    client.mode,
+                    {**client.usage, "observed_tools": calls, "tool_role": route_role},
+                )
                 row = ledger.end_acp(job, session, reason, state)
                 conversation.turn(
                     ledger,

@@ -116,3 +116,16 @@ class ContinuationTest(OrganizationCase):
         self.assertIsNone(data["session_costs"])
         self.assertIsNone(data["tokens"])
         self.assertEqual(data["turns_with_tokens"], 0)
+
+    def test_observed_tools(self):
+        import json
+
+        reply = self.first("tools")
+        view = self.run_cli("usage", "--tools", "--agent", "checker", "--days", "1")
+        a, b = view["tools"]
+        self.assertEqual((a["name"], a["completed"], a["count"]), ("read_file", 1, 1))
+        self.assertEqual((b["name"], b["failed"]), (None, 1))
+        self.assertNotIn("SECRET", json.dumps(view))
+        self.assertNotIn("observed_tools", reply["usage"])
+        self.assertEqual(self.run_cli("usage", "--tools", "--project", "other")["tools"], [])
+        self.run_cli("usage", "--tools", "--days", "0", error=True)
