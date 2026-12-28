@@ -1,7 +1,9 @@
-"""Translate the ACP workspace only for explicit wsl.exe stdio commands."""
+"""Coordinate WSL connections and translate ACP workspaces."""
 
+import asyncio
 import subprocess
 from concurrent.futures import Future
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from threading import Lock
 
@@ -12,6 +14,23 @@ _pending = {}
 
 class WslError(ValueError):
     pass
+
+
+@asynccontextmanager
+async def connecting(org, target):
+    """One pending handshake per distribution across an organization's workers."""
+    from .intake import claim_file
+
+    distro = None if target.remote else distribution(target.command)
+    with ExitStack() as locks:
+        if distro:
+            while True:
+                try:
+                    locks.enter_context(claim_file(org, ("wsl-connect", distro.casefold())))
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(0.05)
+        yield locks.close
 
 
 def distribution(argv):

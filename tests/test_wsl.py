@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import PureWindowsPath
 from threading import Barrier
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 from acp import PROTOCOL_VERSION
 from test_cli import OrganizationCase
 
-from agokit import dispatch, wsl
+from agokit import dispatch, harness, wsl
 from agokit.organization import Organization
 
 PREFIX = ["wsl.exe", "--distribution", "test-linux"]
@@ -108,7 +109,7 @@ class WslDeploymentTest(OrganizationCase):
         self.run_cli("project", "create", "demo")
 
     def test_delivered_roles_start_wsl_before_transfer(self):
-        client = SimpleNamespace(org=Organization.load(self.root))
+        client = SimpleNamespace(org=Organization.load(self.root), usage={})
         receipt = {"path": "/assets/role", "binary": "verified"}
         for native, cwd in [(None, REMOTE), ("kiro", REMOTE + "/.agokit-roles/role")]:
             target = SimpleNamespace(
@@ -134,6 +135,100 @@ class WslDeploymentTest(OrganizationCase):
                     asyncio.run(dispatch.turn(client, target, client.org.workspace("demo"), "test"))
                 query.assert_called_once()
                 self.assertEqual(list(spawn.call_args.args[1:]), [*PREFIX, "--cd", cwd, *EXEC])
+                self.assertEqual(client.usage["connection_failure"], "spawn:InterruptedError")
+
+    def test_preflight_and_handshake_serial_prompts_parallel(self):
+        path = self.root / "deployments/worker.yaml"
+        path.write_text(path.read_text() + "delivery: true\n")
+        org = Organization.load(self.root)
+        calls = []
+
+        @asynccontextmanager
+        async def spawn(client, *args, **kwargs):
+            conn = AsyncMock()
+            conn.initialize.return_value = SimpleNamespace(protocol_version=PROTOCOL_VERSION)
+            conn.new_session.return_value = SimpleNamespace(
+                session_id=str(client.session),
+                modes=SimpleNamespace(current_mode_id="agokit-checker"),
+            )
+            yield conn, None
+
+        async def select(conn, info, session, client, target):
+            await asyncio.sleep(0.08)
+            calls.append("connected")
+            client.usage["model"] = {}
+
+        async def run():
+            barrier = asyncio.Barrier(3)
+
+            async def prompt(*args):
+                calls.append("prompt")
+                await barrier.wait()
+                return SimpleNamespace(stop_reason="end_turn")
+
+            with patch("agokit.dispatch.bounded_prompt", prompt):
+                async with asyncio.timeout(8):
+                    return await asyncio.gather(
+                        *(dispatch.ask(org, "worker", "demo", str(i)) for i in range(3))
+                    )
+
+        def step(name, value):
+            def call(*args, **kwargs):
+                calls.append(name)
+                return value
+
+            return call
+
+        with (
+            patch("agokit.delivery.ensure", return_value={"path": "/assets/x", "binary": "ok"}),
+            patch("agokit.wsl._query", step("path", REMOTE)),
+            patch("agokit.delivery.transfer", step("transfer", "/assets/x")),
+            patch("agokit.probes.executable_hash", step("hash", "ok")),
+            patch("agokit.dispatch.spawn_agent_process", spawn),
+            patch("agokit.models.select", select),
+        ):
+            self.assertEqual([r["stop_reason"] for r in asyncio.run(run())], ["end_turn"] * 3)
+        self.assertEqual(calls, ["path", "transfer", "hash", "connected", "prompt"] * 3)
+
+    def test_cancelled_waiter_and_failed_owner_release_connection(self):
+        org = Organization.load(self.root)
+        target = SimpleNamespace(remote=None, command=PREFIX + EXEC)
+
+        async def run():
+            with self.assertRaises(InterruptedError):
+                async with wsl.connecting(org, target):
+                    async with wsl.connecting(org, SimpleNamespace(remote=True)):
+                        pass
+                    with self.assertRaises(TimeoutError):
+                        async with asyncio.timeout(0.1), wsl.connecting(org, target):
+                            self.fail("second connection entered")
+                    raise InterruptedError
+            async with asyncio.timeout(1), wsl.connecting(org, target):
+                pass
+
+        asyncio.run(run())
+
+    def test_preflight_failure_in_history_without_command_or_stderr(self):
+        path = self.root / "deployments/worker.yaml"
+        path.write_text(path.read_text() + "delivery: true\n")
+        receipt = {"path": "/assets/x", "generation": 1, "at": "0", "binary": "ok"}
+        with (
+            patch("agokit.delivery.ensure", return_value=receipt),
+            patch("agokit.wsl._query", return_value=REMOTE),
+            patch("agokit.delivery.transfer", return_value="/assets/x"),
+            patch("agokit.probes.executable_hash") as check,
+            patch("agokit.dispatch.spawn_agent_process") as spawn,
+        ):
+            error = wsl.WslError("hash")
+            error.__cause__ = subprocess.TimeoutExpired("private", 15, stderr=b"private")
+            check.side_effect = error
+            with self.assertRaises(harness.HarnessError):
+                asyncio.run(dispatch.ask(Organization.load(self.root), "worker", "demo", "test"))
+            spawn.assert_not_called()
+        (entry,) = self.run_cli("session", "history", "--project", "demo")
+        self.assertEqual(entry["kind"], "not_sent")
+        self.assertEqual(entry["usage"]["connection_failure"], "executable_hash:TimeoutExpired:15s")
+        self.assertNotIn("private", str(entry))
 
     @patch("agokit.wsl.subprocess.run")
     def test_probe_and_session_use_resolved_command(self, run):

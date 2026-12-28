@@ -26,7 +26,11 @@ def claim_file(org, key):
             import msvcrt
 
             stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as exc:
+                # Windows reports a busy byte range as EACCES, unlike flock.
+                raise BlockingIOError(*exc.args) from exc
         else:
             import fcntl
 

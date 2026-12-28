@@ -19,6 +19,22 @@ from .organization import read_markdown
 class HarnessError(ValueError):
     """A deployment or role check failed before the task was sent."""
 
+    def __init__(self, message, *, stage=None):
+        super().__init__(message)
+        self.stage = stage
+
+
+def failure(stage, error):
+    """Keep only the phase and exception metadata, never commands or stderr."""
+    while error.__cause__ is not None:
+        error = error.__cause__
+    code = f"{stage}:{type(error).__name__}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        code += f":{error.timeout}s"
+    elif isinstance(error, subprocess.CalledProcessError):
+        code += f":exit={error.returncode}"
+    return code
+
 
 def kind(command):
     argv = command[4:] if wsl.distribution(command) else command

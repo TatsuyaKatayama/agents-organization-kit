@@ -257,6 +257,9 @@ agokit deployment check checker-kiro --probe
 この形式では `--exec` の直後に Linux の実行ファイルの絶対パスを指定します。
 `--probe` はそのファイルの存在と実行権限を確認します。認証やモデルの応答は次の実通信で確認します。
 実行・再開時にWSLが停止していても、案件パスの変換で自動起動します。手動の起動は不要です。配置が検査失敗や期限切れの場合は、`agokit deployment standby <配置ID>` で再確認してください。失敗した依頼は自動再送されません。
+
+同じ組織・同じWSLへの依頼では接続準備だけが順番待ちになります。回答は並列です。`agokit --json session history --project demo` で `not_sent` の `usage.connection_failure` を確認できます。`transfer` は配布先の照合、`executable_hash:TimeoutExpired:15s` は実行ファイル照合の15秒タイムアウトです。
+
 依頼には担当者の指示と共有スキルが含まれ、利用料が発生する場合があります。
 
 ```powershell
