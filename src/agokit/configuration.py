@@ -100,7 +100,16 @@ def generate(data):
         if (
             not isinstance(entry, dict)
             or entry.keys()
-            - {"agent", "executable", "host", "distribution", "model", "delivery", "tools"}
+            - {
+                "agent",
+                "executable",
+                "host",
+                "distribution",
+                "model",
+                "delivery",
+                "tools",
+                "harness",
+            }
             or not isinstance(entry.get("executable"), str)
         ):
             raise ValueError("KAS の担当者と実行ファイルを確認してください。")
@@ -124,7 +133,7 @@ def generate(data):
                 "agent": validate_id(entry.get("agent")),
                 "runtime": name,
                 "host": host,
-                **{k: entry[k] for k in ("model", "delivery", "tools") if k in entry},
+                **{k: entry[k] for k in ("model", "delivery", "tools", "harness") if k in entry},
             },
         )
     by_agent = {}

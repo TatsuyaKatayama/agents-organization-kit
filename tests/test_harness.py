@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock, patch
 
 from test_cli import OrganizationCase
 
-from agokit import delivery, harness
+from agokit import delivery, harness, probes
 from agokit.deployment import Deployment
+from agokit.ledger import connect
 from agokit.organization import Organization
 from examples.add_echo import add_echo
 
@@ -114,6 +115,7 @@ class NativeTest(OrganizationCase):
         target = Deployment.load(org, self.name)
         rendered = dict(harness.files(org.root, target, "kiro"))
         agent = json.loads(rendered[".kiro/agents/agokit-checker.json"])
+        self.assertEqual(agent["tools"], ["@builtin"])
         self.assertEqual(agent["resources"], ["skill://review"])
         self.assertEqual(target.prompt("work"), "work")
         conn = AsyncMock()
@@ -126,3 +128,109 @@ class NativeTest(OrganizationCase):
             cwd="/project", mcp_servers=[], kiro={"modeId": "agokit-checker"}
         )
         conn.prompt.assert_not_called()
+
+    @patch("agokit.harness.kind", return_value="kiro")
+    def test_kiro_access_manifest(self, _):
+        org = Organization.load(self.root)
+        path = Path("deployments/checker-local.yaml")
+        original = path.read_text()
+        default = self.run_cli("setup")
+        self.assertEqual(default["deployments"][self.name]["harness_tools"], ["@builtin"])
+        # A candidate created before harness_tools was displayed cannot widen access.
+        del default["deployments"][self.name]["harness_tools"]
+        with connect(org) as ledger:
+            ledger.db.execute(
+                "UPDATE setup_plans SET report=? WHERE id=?",
+                (json.dumps(default), default["candidate"]),
+            )
+        with patch("agokit.delivery.transfer") as transfer:
+            error = self.run_cli(
+                "deployment",
+                "distribute",
+                self.name,
+                "--candidate",
+                default["candidate"],
+                "--apply",
+                error=True,
+            )
+            self.assertIn("公開ツール", error)
+            transfer.assert_not_called()
+        for tools in ([], ["read"], ["read", "write", "shell"]):
+            path.write_text(original + "harness: {tools: " + json.dumps(tools) + "}\n")
+            candidate = self.run_cli("setup")["candidate"]
+            self.assertNotEqual(candidate, default["candidate"])
+            result = self.run_cli(
+                "deployment", "distribute", self.name, "--candidate", candidate, "--apply"
+            )
+            self.assertEqual(result["harness_tools"], tools)
+            role = Path(result["path"]) / ".kiro/agents/agokit-checker.json"
+            self.assertEqual(json.loads(role.read_bytes())["tools"], tools)
+        for bad in [
+            "null",
+            "{tool: [read]}",
+            "{tools: read}",
+            "{tools: [read, read]}",
+            "{tools: ['*']}",
+            "{tools: ['@builtin', read]}",
+        ]:
+            path.write_text(original + "harness: " + bad + "\n")
+            with self.assertRaisesRegex(ValueError, "harness"):
+                Deployment.load(org, self.name)
+
+    def test_unsupported_harness(self):
+        path = Path("deployments/checker-local.yaml")
+        for enabled in ("true", "false"):
+            path.write_text(
+                f"agent: checker\nhost: local\nruntime: echo\ndelivery: {enabled}\nharness: {{tools: [read]}}\n"
+            )
+            with self.assertRaisesRegex(ValueError, "harness"):
+                Deployment.load(Organization.load(self.root), self.name)
+
+    def test_kiro_workspace(self):
+        conn = AsyncMock()
+        conn.new_session.return_value = SimpleNamespace(
+            modes=SimpleNamespace(current_mode_id="agokit-checker")
+        )
+        asyncio.run(
+            harness.new_session(
+                conn, "/role", SimpleNamespace(agent="checker"), native="kiro", project="/work"
+            )
+        )
+        conn.new_session.assert_awaited_once_with(
+            cwd="/role",
+            mcp_servers=[],
+            kiro={"modeId": "agokit-checker"},
+            additional_directories=["/work"],
+        )
+
+    @patch("agokit.harness.kind", return_value="kiro")
+    def test_workspace_trial_uses_staged_kiro_role(self, _):
+        org = Organization.load(self.root)
+        target = Deployment.load(org, self.name)
+        self.run_cli("project", "create", "demo")
+        staged = str(self.root / "stage")
+        conn = AsyncMock()
+        conn.initialize.return_value = SimpleNamespace(protocol_version=probes.PROTOCOL_VERSION)
+        conn.new_session.return_value = SimpleNamespace(
+            session_id="s", modes=SimpleNamespace(current_mode_id="agokit-checker")
+        )
+
+        async def select(conn, info, session, client, target):
+            client.usage["model"] = {}
+
+        with (
+            patch("agokit.probes.spawn_agent_process") as spawn,
+            patch("agokit.probes.models.select", select),
+            patch("agokit.setup.SetupService.workspace_trial", return_value={}) as trial,
+        ):
+            spawn.return_value.__aenter__.return_value = (conn, None)
+            asyncio.run(probes.probe_workspace(org, target, "demo", "trial", asset_path=staged))
+            self.assertEqual(spawn.call_args.kwargs["cwd"], Path(staged))
+            project = str(org.workspace("demo"))
+            self.assertEqual(trial.call_args.args[-1].cwd, project)
+            conn.new_session.assert_awaited_once_with(
+                cwd=staged,
+                mcp_servers=[],
+                kiro={"modeId": "agokit-checker"},
+                additional_directories=[project],
+            )

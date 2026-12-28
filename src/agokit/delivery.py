@@ -143,15 +143,23 @@ def delivered(ledger, candidate, deployment):
     )
 
 
+def verify_tools(plan, target):
+    if target.native == "kiro":
+        planned = json.loads(plan["report"])["deployments"][target.name]
+        if planned.get("harness_tools") != list(target.harness_tools):
+            raise OnHold("KAS の公開ツールを setup で再確認し、新しい候補を指定してください。")
+
+
 def distribute(org, deployment, candidate, apply=False):
     from .setup import _plan
 
     with read_only(org) as ledger:
-        config = _plan(ledger, candidate)["config"]
-    version = load_version(org.base, config)
+        plan = _plan(ledger, candidate)
+    version = load_version(org.base, plan["config"])
     target = Deployment.load(version, deployment)
     if not target.delivery:
         raise ValueError("配置に delivery: true を指定してください。")
+    verify_tools(plan, target)
     result = {
         "runtime": target.runtime,
         "distribution": None if target.remote else wsl.distribution(target.command),
@@ -159,6 +167,7 @@ def distribute(org, deployment, candidate, apply=False):
         "candidate": candidate,
         "host": target.summary()["host"],
         "files": target.delivery["manifest"],
+        **target.harness_summary(),
         "applied": apply,
     }
     if apply:

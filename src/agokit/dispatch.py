@@ -43,20 +43,26 @@ class ActivityClient:
         self.bridge = None
         self.check = None
         self.route = None
+        self.permission_ambiguous = False
+        self.connection = None
 
     async def auth_status_update(self, state, **kwargs):
         self.record("auth_status_update")
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
-        if session_id == self.external_id:
-            # Trial: grant each request once without changing persistent permissions.
-            for option in options:
-                if option.kind == "allow_once":
-                    self.record("permission_allowed_once")
-                    return RequestPermissionResponse(
-                        outcome=AllowedOutcome(option_id=option.option_id)
-                    )
-            self.record("permission_cancelled")
+        if session_id and session_id == self.external_id and not self.permission_ambiguous:
+            once = [opt.option_id for opt in options if opt.kind == "allow_once"]
+            # KAS also transports questions (cancel / keep-iterating) as allow_once.
+            if len(once) > 1 or any(key in ("cancel", "keep-iterating") for key in once):
+                self.permission_ambiguous = True
+                self.record("permission_ambiguous")
+                if self.connection is not None:
+                    await self.connection.cancel(session_id=session_id)
+            elif once:
+                self.record("permission_allowed_once")
+                return RequestPermissionResponse(outcome=AllowedOutcome(option_id=once[0]))
+            else:
+                self.record("permission_cancelled")
         return RequestPermissionResponse(outcome=DeniedOutcome())
 
     def record(self, kind):
@@ -127,7 +133,7 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
-            if native == "codex":
+            if native in ("codex", "kiro"):
                 args["additional_directories"] = [project]
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
@@ -190,6 +196,9 @@ async def turn(client: ActivityClient, deployment: Deployment, cwd: Path, task: 
         if client.usage["model"].get("mismatch"):
             client.chunks.clear()
             return "model_changed"
+        if client.permission_ambiguous:
+            client.chunks.clear()
+            return "permission_ambiguous"
         return result.stop_reason
 
 
@@ -303,7 +312,11 @@ async def ask(
                         management = await bridge.handle(
                             org, client, target, "".join(client.chunks), deadline
                         )
-            state = {"end_turn": "approval", "cancelled": "cancelled"}.get(reason, "failed")
+            state = {
+                "end_turn": "approval",
+                "cancelled": "cancelled",
+                "permission_ambiguous": "cancelled",
+            }.get(reason, "failed")
             if management is not None and management.status == "unknown":
                 state = "unknown"
             if state == "approval" and route:

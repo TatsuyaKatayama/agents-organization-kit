@@ -117,6 +117,7 @@ class Meter:
 async def bounded_prompt(client, conn, text, org, event):
     meter = client.meter
     info = client.usage["characters"]
+    client.connection = conn
     task = asyncio.create_task(
         conn.prompt(session_id=client.external_id, prompt=[TextContentBlock(text=text)])
     )
@@ -152,6 +153,7 @@ async def bounded_prompt(client, conn, text, org, event):
             await asyncio.wait_for(conn.cancel(session_id=client.external_id), timeout=1)
         raise
     finally:
+        client.connection = None
         info.update(received=meter.received, overflow=meter.overflow.is_set(), excess=meter.excess)
         task.cancel()
         overflow.cancel()

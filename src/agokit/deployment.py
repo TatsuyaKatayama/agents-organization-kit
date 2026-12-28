@@ -110,6 +110,7 @@ class Deployment:
 
     model: str | None = None
     delivery: dict | None = None
+    harness_tools: tuple[str, ...] | None = None
 
     def summary(self):
         config = vars(self).copy()
@@ -119,6 +120,8 @@ class Deployment:
             config.pop("model")
         if not self.delivery:
             config.pop("delivery")
+        if self.harness_tools is None:
+            config.pop("harness_tools")
         encoded = json.dumps(config, ensure_ascii=False).encode()
         return {
             "deployment": self.name,
@@ -133,8 +136,12 @@ class Deployment:
             "skills": list(self.skills),
             "environment": self.environment and self.environment["name"],
             "tools": list(self.environment["tools"]) if self.environment else [],
+            **self.harness_summary(),
             "revision": hashlib.sha256(encoded).hexdigest(),
         }
+
+    def harness_summary(self):
+        return {} if self.harness_tools is None else {"harness_tools": list(self.harness_tools)}
 
     @property
     def native(self):
@@ -155,7 +162,7 @@ class Deployment:
             "deployments",
             name,
             {"agent", "host", "runtime"},
-            {"environment", "model", "delivery", "tools"},
+            {"environment", "model", "delivery", "tools", "harness"},
         )
         if "model" in cfg:
             from .models import validate
@@ -206,10 +213,18 @@ class Deployment:
             "tools" in cfg and not cfg.get("delivery")
         ):
             raise ValueError("tools には delivery: true が必要です。")
+        if "harness" in cfg and not cfg.get("delivery"):
+            raise ValueError("harness には delivery: true が必要です。")
         if cfg.get("delivery"):
             from dataclasses import replace
 
+            from . import harness
             from .delivery import describe
+
+            if harness.kind(cmd) == "kiro":
+                target = replace(target, harness_tools=harness.kiro_tools(cfg.get("harness", {})))
+            elif "harness" in cfg:
+                raise ValueError("harness.tools は Kiro のネイティブ配布でのみ指定できます。")
 
             target = replace(target, delivery=describe(org, target, cfg.get("tools", [])))
         return target
