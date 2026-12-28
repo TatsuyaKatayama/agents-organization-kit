@@ -204,6 +204,8 @@ def parser():
     usage.add_argument("--session", type=int, help="再開分を含むセッション系列")
     usage.add_argument("--agent")
     usage.add_argument("--project")
+    usage.add_argument("--tools", action="store_true", help="ACPで観測したツール実績だけを集計")
+    usage.add_argument("--days", type=int, help="--tools の対象期間（日）")
     usage.set_defaults(action="usage")
 
     jobs = commands.add_parser("job", help="ジョブと活動履歴").add_subparsers(required=True)
