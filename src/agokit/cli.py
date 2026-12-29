@@ -277,6 +277,10 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "update":
+        from .update import update
+
+        return update(org, **args)
     if action == "reconcile_call":
         from .intake import reconcile
 

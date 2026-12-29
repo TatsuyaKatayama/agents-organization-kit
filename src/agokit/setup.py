@@ -44,16 +44,23 @@ def _latest(ledger, key, name):
 
 
 def _connection(target):
-    """Only skill contents may change without changing the connection contract."""
+    """Role prose and skill bodies do not affect the connection contract."""
+    config = {**vars(target), "instructions": None}
     if not target.delivery:
-        return target.summary()["revision"]
+        return fingerprint(config)
+    role_files = {
+        "AGENTS.md",
+        "CLAUDE.md",
+        f"agents/{target.agent}.md",
+        f".kiro/agents/agokit-{target.agent}.json",
+    }
     manifest = {
-        path: None if path.endswith("/SKILL.md") else value
+        path: None if path.endswith("/SKILL.md") or path in role_files else value
         for path, value in target.delivery["manifest"].items()
     }
     return fingerprint(
         {
-            **vars(target),
+            **config,
             "skills": list(target.skills),
             "delivery": {**target.delivery, "manifest": manifest},
         }
@@ -109,10 +116,20 @@ def _check_idle(ledger, plan):
         from .service_worker import can_reload
 
         changes = json.loads(plan["report"])["changes"]
+
+        def reloadable(path):
+            if path.startswith("agents/"):
+                # A role edit can be reloaded, adding/removing a role requires a closed intake.
+                return all(
+                    (ledger.org.base / ".agokit" / "versions" / version / path).is_file()
+                    for version in (row["config"], plan["config"])
+                )
+            return path.startswith(("workflows/", "skills/"))
+
         if not (
             row["state"] == "open"
             and changes
-            and all(p.startswith(("workflows/", "skills/")) for p in changes)
+            and all(reloadable(p) for p in changes)
             and can_reload(ledger.db, row["generation"])
         ):
             raise OnHold("適用前に agokit stop で受付を終了してください。")
@@ -471,6 +488,8 @@ def prepare(directory, apply):
 
 
 def register(commands, targets):
+    update = commands.add_parser("update", help="適用済み組織の差分配布・接続確認・適用")
+    update.set_defaults(action="update")
     cmd = commands.add_parser("setup", help="組織の初期化と構成候補の作成")
     cmd.add_argument("directory", type=Path, nargs="?", default=Path("."))
     cmd.add_argument("--apply", metavar="ID")
