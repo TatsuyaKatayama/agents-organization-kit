@@ -32,9 +32,12 @@ def can_reload(db, generation):
     if status(db, generation)["state"] != "ready":
         return False
     worker = db.execute("SELECT token FROM service_worker").fetchone()
-    return (
-        worker["token"].startswith(RELOAD_TOKEN)
-        and not db.execute(
+    return worker["token"].startswith(RELOAD_TOKEN) and idle(db)
+
+
+def idle(db):
+    return not installed(db) or (
+        not db.execute(
             "SELECT 1 FROM service_runs WHERE state IN ('queued','running','waiting')"
         ).fetchone()
         and not db.execute("SELECT 1 FROM service_schedules WHERE state='active'").fetchone()

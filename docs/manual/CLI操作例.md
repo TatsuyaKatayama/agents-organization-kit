@@ -67,7 +67,11 @@ agokit setup --apply $plan.candidate
 agokit --json update
 ~~~
 
-ローカルの変更一式を承認して更新する操作です。事前に差分だけ確認する場合は agokit --json setup を使います。差分なしは unchanged、成功時は updated と配布先 distributed、接続確認先 tested を返します。接続確認は --connect のみで、モデルには依頼しません。初回構築・本体の停止や起動・業務の再開は行いません。配布後に失敗しても適用前なら旧構成が有効です。
+ローカルの変更一式を承認して更新する操作です。事前に差分だけ確認する場合は agokit --json setup を使います。差分なしは unchanged、成功時は updated と配布先 distributed、接続確認先 tested を返します。接続確認は --connect のみで、モデルには依頼しません。初回構築には setup を使います。
+
+稼働中に deployments/*.yaml などの変更で停止が必要な場合、update が受付停止、候補の再取得、更新、受付再開まで行います。再開時は restarted が true になり、generation に新しい受付世代が入ります。適用前に更新が失敗した場合は旧構成で受付を再開します。停止中の組織は起動しません。
+
+実行中・実行待ち・時間待ちの依頼や有効な定期実行がある場合、受付を強制停止しません。承認待ちは記録を維持します。旧版のWFは自動再開しません。
 
 以下は個別に操作するときの手順です。
 
