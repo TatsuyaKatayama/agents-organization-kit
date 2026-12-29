@@ -22,6 +22,9 @@ from .service_queue import Queue, installed
 
 LOCK = "service-coordinator"
 RELOAD = object()
+FORCE_EXIT = object()
+_spawn_lock = threading.Lock()
+_workflow_children = set()
 RELOAD_TOKEN = "reload1-"
 
 
@@ -151,11 +154,19 @@ def iteration(org, generation, token, first, capacity):
         q = Queue(db)
         row = q.ops.row()
         if row["generation"] != generation or row["state"] != "open":
+            if q.db.execute(
+                "SELECT 1 FROM service_worker WHERE generation=? AND token=?",
+                (generation, "force:" + token),
+            ).fetchone():
+                return FORCE_EXIT
             return None
         if row["config"] != org.root.name:
             return RELOAD
         if first:
             q.ops.require_open(generation)
+            from .intake import recover
+
+            recover(db)
             recover_runs(q)
             q.db.execute(
                 "INSERT OR REPLACE INTO service_worker VALUES(1,?,?,?,?)",
@@ -198,7 +209,9 @@ def supervised(org, generation, key):
 
     # spawn gives us the real Python process handle, including inside a Windows venv.
     child = multiprocessing.get_context("spawn").Process(target=work, args=(org, generation, key))
-    child.start()
+    with _spawn_lock:
+        child.start()
+        _workflow_children.add(child)
     try:
         while child.is_alive():
             child.join(timeout=0.3)
@@ -223,7 +236,9 @@ def supervised(org, generation, key):
             raise RuntimeError("ワークフロープロセス異常終了")
     finally:
         child.join()
-        child.close()
+        with _spawn_lock:
+            _workflow_children.discard(child)
+            child.close()
 
 
 def serve(org, generation):
@@ -242,6 +257,19 @@ def serve(org, generation):
                                 if q.get(key)["state"] == "running":
                                     q.move(key, "unknown", {"reason": "worker failed"})
                 keys = iteration(org, generation, token, first, 4 - len(active))
+                if keys is FORCE_EXIT:
+                    # Only the owning coordinator may terminate its workflow
+                    # children. Never kill a PID read from the ledger.
+                    with _spawn_lock:
+                        for child in _workflow_children:
+                            try:
+                                child.kill()
+                                child.join(timeout=2)
+                            except (OSError, ValueError):
+                                pass
+                        # Thread-pool shutdown would wait for blocked calls.
+                        # The replacement reconciles abandoned work under LOCK.
+                        os._exit(0)
                 if keys is RELOAD:
                     org = Organization.load(org.base)
                     continue

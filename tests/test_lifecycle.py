@@ -66,6 +66,26 @@ class LifecycleTest(OrganizationCase):
             spawn.assert_not_called()
         self.assertEqual(self.run_cli("status")["pending"], closed["pending"])
 
+    def test_restart(self):
+        self.apply()
+        self.run_cli("workflow", "run", "request", "work", "--team", "demo", "--project", "demo")
+        before = self.run_cli("status")
+        Path("workflows/draft.py").write_text("async def run(ctx, task): return task")
+        cmd = ("restart", "--generation", "1", "--command-id", "restart-1")
+        after = self.run_cli(*cmd)
+        self.assertEqual(after["generation"], 2)
+        self.assertEqual(after["config"], before["config"])
+        self.assertEqual(after["pending"]["jobs"], before["pending"]["jobs"])
+        self.assertEqual(after["service"]["state"], "ready")
+        self.assertNotEqual(after["service"]["pid"], before["service"]["pid"])
+        self.assertEqual(self.run_cli(*cmd)["generation"], 2)
+        self.assertIn("世代", self.run_cli("restart", "--generation", "1", error=True))
+        with activity(Organization.load(self.root), "ask", ["busy"]):
+            self.assertIn("実行中", self.run_cli("restart", error=True))
+        self.assertEqual(self.run_cli("status")["generation"], 2)
+        self.run_cli("stop")
+        self.assertIn("停止", self.run_cli("restart", error=True))
+
     def test_manual_job_finishes_during_stop(self):
         self.apply()
         sid = str(self.run_cli("session", "open", "demo")["id"])

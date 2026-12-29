@@ -9,6 +9,20 @@ from .execution import OnHold
 from .ledger import connect, now
 
 
+def check_idle_work(ledger):
+    for table, condition in (
+        ("operation_calls", "state IN ('reserved','sending','unknown')"),
+        ("setup_tests", "state IN ('reserved','sending','unknown')"),
+        ("jobs", "state IN ('running','unknown')"),
+        ("acp_runs", "stop_reason IS NULL"),
+        ("invocations", "state='unknown'"),
+        ("approval_uses", "state='unknown'"),
+        ("external_work", "state NOT IN ('finished','stopped')"),
+    ):
+        if ledger.db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone():
+            raise OnHold("実行中または未照合の処理があります。")
+
+
 def check_construction(db, owner=None):
     active = None
     if db.db.execute(
@@ -230,8 +244,8 @@ class OperationService:
     def stop(self, generation=None, command_id=None):
         return self._command("stop", generation, command_id)
 
-    def _command(self, action, generation, command_id):
-        if action == "start":
+    def _command(self, action, generation, command_id, *, force=False):
+        if action in ("start", "restart"):
             check_construction(self.ledger)
         row = self.row()
         if not row:
@@ -240,7 +254,7 @@ class OperationService:
             command_id = uuid4().hex
         if not command_id.strip():
             raise ValueError("操作 ID が必要です。")
-        request = json.dumps([action, generation, "user"])
+        request = json.dumps([action, generation, "user"] + (["force"] if force else []))
         old = self.db.execute(
             "SELECT * FROM operation_commands WHERE id=?", (command_id,)
         ).fetchone()
@@ -253,7 +267,30 @@ class OperationService:
         from .intake import recover
 
         recover(self.ledger)
-        if action == "start":
+        if action == "restart":
+            from .service_queue import installed
+
+            self.require_open(generation)
+            if force:
+                if installed(self.db):
+                    self.db.execute(
+                        "UPDATE service_worker SET token='force:' || token WHERE generation=?",
+                        (row["generation"],),
+                    )
+            else:
+                check_idle_work(self.ledger)
+            if (
+                not force
+                and installed(self.db)
+                and self.db.execute(
+                    "SELECT 1 FROM service_runs WHERE state IN ('queued','running','waiting')"
+                ).fetchone()
+            ):
+                raise OnHold("受付済み・実行中・時間待ちの依頼があります。再起動を保留しました。")
+            # The existing coordinator exits on a generation change. Its process
+            # lock prevents the next coordinator from taking work before exit.
+            self._move(row, "open")
+        elif action == "start":
             self._verify(row)
             if row["state"] == "closing":
                 raise OnHold("終了処理中です。agokit stop を再実行してください。")
@@ -296,27 +333,33 @@ def register(commands):
     for action, help_text in (
         ("start", "組織の業務受付を開始"),
         ("stop", "新規受付を閉じて持越しを確認"),
+        ("restart", "適用中の構成で待機中の本体を再起動"),
     ):
         cmd = commands.add_parser(action, help=help_text)
         cmd.set_defaults(action=action)
         cmd.add_argument("--command-id")
-        if action == "stop":
+        if action in ("stop", "restart"):
             cmd.add_argument("--generation", type=int)
+        if action == "restart":
+            cmd.add_argument(
+                "--force",
+                action="store_true",
+                help="本体と実行中の管理下WFを中断。外部処理の停止は保証しません",
+            )
+        if action == "stop":
             cmd.add_argument("--wait", type=float, default=0)
 
 
-def control(org, action, command_id, *, generation=None, wait=0):
+def control(org, action, command_id, *, generation=None, wait=0, force=False):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError("終了待ちには0以上の秒数を指定してください。")
     deadline = time.monotonic() + wait
     with connect(org) as ledger:
         service = OperationService(ledger)
-        result = (
-            service.start(command_id) if action == "start" else service.stop(generation, command_id)
-        )
+        result = service._command(action, generation, command_id, force=force)
     from .service_worker import alive, ensure
 
-    if action == "start" and result["state"] == "open":
+    if action in ("start", "restart") and result["state"] == "open":
         ensure(org, result["generation"])
     while result["state"] == "closing" and time.monotonic() < deadline:
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
@@ -334,7 +377,7 @@ def control(org, action, command_id, *, generation=None, wait=0):
                     "UPDATE operation_commands SET result=? WHERE id=?",
                     (json.dumps(result), result["command_id"]),
                 )
-    if action == "start":
+    if action in ("start", "restart"):
         with connect(org) as db:
             srv = OperationService(db)
             if srv.row()["generation"] == result["generation"]:

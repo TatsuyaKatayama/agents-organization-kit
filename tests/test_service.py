@@ -76,6 +76,34 @@ class ServiceTests(OrganizationCase):
             time.sleep(0.15)
         self.fail(str(r))
 
+    def test_force_restart(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        Path("workflows/slow.py").write_text(
+            "import time\nasync def run(ctx, task):\n"
+            "    (ctx.workspace / 'started').write_text('started')\n"
+            "    time.sleep(60)\n"
+            "    return 'done'\n"
+        )
+        self.run_cli("setup", "--apply", self.run_cli("setup")["candidate"])
+        first = self.run_cli("start")
+        self.file.write_text(
+            json.dumps(
+                dict(self.spec, procedure="workflow/slow", inputs={"team": "demo", "task": "test"})
+            )
+        )
+        self.run_cli("service", "submit", str(self.file))
+        deadline = time.monotonic() + 12
+        while not (self.dir / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue((self.dir / "started").exists(), self.run_cli("service", "show", "calc"))
+        self.run_cli("restart", error=True)
+        result = self.run_cli("restart", "--force", "--generation", "1")
+        self.assertEqual(result["service"]["state"], "ready")
+        self.assertNotEqual(result["service"]["pid"], first["service"]["pid"])
+        self.assertEqual(self.run_cli("service", "show", "calc")["state"], "unknown")
+
     def test_interrupt_python(self):
         from examples.add_echo import add_echo
 

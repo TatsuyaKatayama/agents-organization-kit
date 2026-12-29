@@ -291,7 +291,7 @@ def run(args):
         return SetupService(org).test(
             args["candidate"], args["deployment"], args["mode"], args["test_id"]
         )
-    if action in ("start", "stop"):
+    if action in ("start", "stop", "restart"):
         from .operations import control
 
         return control(org, action, **args)

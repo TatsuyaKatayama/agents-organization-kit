@@ -135,17 +135,9 @@ def _check_idle(ledger, plan):
             raise OnHold("適用前に agokit stop で受付を終了してください。")
     if (row["revision"] if row else 0) != plan["base_revision"]:
         raise OnHold("受付状態が変わりました。setup で候補を再取得してください。")
-    for table, condition in (
-        ("operation_calls", "state IN ('reserved','sending','unknown')"),
-        ("setup_tests", "state IN ('reserved','sending','unknown')"),
-        ("jobs", "state IN ('running','unknown')"),
-        ("acp_runs", "stop_reason IS NULL"),
-        ("invocations", "state='unknown'"),
-        ("approval_uses", "state='unknown'"),
-        ("external_work", "state NOT IN ('finished','stopped')"),
-    ):
-        if ledger.db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone():
-            raise OnHold("実行中または未照合の処理があります。")
+    from .operations import check_idle_work
+
+    check_idle_work(ledger)
 
 
 class SetupService:
