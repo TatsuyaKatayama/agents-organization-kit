@@ -6,7 +6,7 @@ from . import directory, dispatch, workflow_gate
 from .designs import ProjectRoute
 from .ledger import connect, read_only
 from .library import field, require
-from .library_adapters import budget_operations
+from .library_adapters import budget_operations, submission_hint
 from .procedures import CUSTOM
 from .run_store import encode
 from .workflows import run_workflow
@@ -38,6 +38,10 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         with read_only(org) as db:
             args = route_args(who)
             route = ProjectRoute.current(db, project, args.get("task_id"), options.get("check"))
+        if operation in ("issue", "consult", "review"):
+            format_hint += submission_hint(operation, params)
+            if "inputs" in params or "outputs" in params:
+                prompt_data = {k: v for k, v in params.items() if k not in ("inputs", "outputs")}
         prompt = encode(
             {
                 "operation": operation,
@@ -174,6 +178,7 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         data = {k: view[k] for k in fields if view.get(k)}
         if stage == "select":
             data["options"] = view["options"]
+        hint += submission_hint(stage, p)
         reply = await request(who, stage, view, key, hint, prompt_data=data)
         body = reply["response"]
         choice = body if stage == "select" else ""

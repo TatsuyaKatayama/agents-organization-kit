@@ -167,6 +167,10 @@ def _workflow_context(ctx, identity, job, deployment, pinned):
     )
 
 
+def _files(inputs, outputs):
+    return {k: v for k, v in (("inputs", inputs), ("outputs", outputs)) if v is not None}
+
+
 @dataclass(frozen=True)
 class Context:
     org: Organization
@@ -237,10 +241,13 @@ class Context:
         refs=(),
         check=None,
         bridge=None,
+        inputs=None,
+        outputs=None,
         key=None,
     ):
         """Same journal as standard consult, preserving the ACP response envelope."""
         data = {"role": role, "question": question}
+        data.update(_files(inputs, outputs))
         if source is not None or refs or bridge is not None or timeout != DEFAULT_TIMEOUT:
             data.update(timeout=timeout, source=source, refs=repr(refs), bridge=bridge is not None)
         result = await self._simple(
@@ -257,13 +264,14 @@ class Context:
             answer["management"] = ToolResult(**answer["management"])
         return answer
 
-    async def instruct(self, recipient, instruction, *, key=None):
-        result = await self._simple(
-            "instruction", {"recipient": recipient, "instruction": instruction}, key
-        )
+    async def instruct(self, recipient, instruction, *, inputs=None, outputs=None, key=None):
+        data = {"recipient": recipient, "instruction": instruction, **_files(inputs, outputs)}
+        result = await self._simple("instruction", data, key)
         return result["report"]
 
-    async def audit(self, author, reviewer, artifact, conditions, *, key=None):
+    async def audit(
+        self, author, reviewer, artifact, conditions, *, inputs=None, outputs=None, key=None
+    ):
         return await self._simple(
             "review",
             {
@@ -271,11 +279,23 @@ class Context:
                 "reviewer": reviewer,
                 "artifact": artifact,
                 "conditions": conditions,
+                **_files(inputs, outputs),
             },
             key,
         )
 
-    async def meeting(self, chair, members, topic, *, organizer=None, recorder=None, key=None):
+    async def meeting(
+        self,
+        chair,
+        members,
+        topic,
+        *,
+        organizer=None,
+        recorder=None,
+        inputs=None,
+        outputs=None,
+        key=None,
+    ):
         return await self._simple(
             "meeting",
             {
@@ -284,6 +304,7 @@ class Context:
                 "topic": topic,
                 "organizer": organizer or self.role,
                 "recorder": recorder or chair,
+                **_files(inputs, outputs),
             },
             key,
         )

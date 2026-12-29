@@ -17,6 +17,21 @@ RESUME_PROMPT = (
 )
 
 
+def submission_hint(op, params):
+    hint = ""
+    if params.get("inputs"):
+        hint += "\n参照先（案件相対）: " + json.dumps(params["inputs"], ensure_ascii=False)
+    if params.get("outputs"):
+        hint += "\n提出先（案件相対）: " + json.dumps(params["outputs"], ensure_ascii=False)
+        if any(isinstance(item, dict) and len(item) > 1 for item in params["outputs"]):
+            hint += " target_charsは文字数、target_bytesはバイト数の目安。"
+        if op == "review":
+            hint += " 判定JSONに提出済みの相対パスだけを outputs 配列で追加。"
+        else:
+            hint += "\n提出済みのものだけ1件1行で「提出: 相対パス」。本文の転載不要、申し送りは200字目安。"
+    return hint
+
+
 def for_context(context, *, authorize, operations, check, transport=None, inputs=None):
     """All built-in ACP leaves use the same journal and dispatch path."""
 
@@ -37,10 +52,12 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                     "chair": '議長判断。JSON {"conclusion":"結論","reason":"理由"} のみ',
                     "minutes": "議事録を作成してください",
                 }[op]
-                prompt = hint + "\n" + json.dumps(p, ensure_ascii=False)
+                payload = {k: v for k, v in p.items() if k not in ("inputs", "outputs")}
+                prompt = hint + "\n" + json.dumps(payload, ensure_ascii=False)
             if not isinstance(prompt, str):
                 prompt = json.dumps(prompt, ensure_ascii=False)
             try:
+                prompt += submission_hint(op, p)
                 reply = await context._ask(
                     role,
                     (RESUME_PROMPT if interrupted else "") + prompt,

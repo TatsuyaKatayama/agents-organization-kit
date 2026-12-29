@@ -108,6 +108,8 @@ def resolve(org, team, name, role, inputs):
 
     rule = policy(team, name, role)
     keys = set(CONTRACTS[name][0].split())
+    if name in ("instruction", "meeting", "consult", "review"):
+        keys.update(("inputs", "outputs"))
     if name == "meeting":
         keys.update(("recorder", "decision_maker", "materials"))
     if name == "funded":

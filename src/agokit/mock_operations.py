@@ -76,6 +76,11 @@ class MockOperations:
             "stop_reason": "end_turn",
             "usage": {},
         }
+        from .library import output_names
+
+        files = output_names(p) if self.outcome == "pass" else []
+        if files:
+            message["response"] += "".join(f"\n提出: {path}" for path in files)
         if op == "consult":
             return message
         if op == "issue":
@@ -85,6 +90,7 @@ class MockOperations:
             }
         if op == "review":
             return {
+                **({"outputs": files} if "outputs" in p else {}),
                 "checks": dict.fromkeys(
                     p["conditions"], "pass" if self.outcome == "pass" else "fail"
                 ),
@@ -107,7 +113,7 @@ class MockOperations:
         if op == "chair":
             return {"conclusion": "mock", "reason": "mock"}
         if op in ("opinion", "proposal", "minutes"):
-            return {"text": "mock", "ref": ref}
+            return {"text": message["response"], "ref": ref}
         if op in ("create", "draft"):
             return {"target": "mock", "sha256": "a" * 64, "diff": "mock", "impact": "mock"}
         if op == "change":

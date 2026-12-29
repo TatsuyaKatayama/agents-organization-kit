@@ -89,6 +89,15 @@ def parts(org, query="", detail=None):
                 "example": "await " + example,
                 "returns": fields,
                 "types": TYPES[detail],
+                "optional": "inputs: 参照パス配列、outputs: 提出パス配列（path と target_chars または target_bytes も可）",
+                "submission": "指定時は "
+                + {
+                    "consult": "回答",
+                    "instruction": "報告",
+                    "review": "review",
+                    "meeting": "minutes",
+                }[detail]
+                + " に outputs / unreported_outputs。実在は未確認",
                 "failure": "未完了は保留または例外。権限拒否時は再送しない",
             }
         return {
