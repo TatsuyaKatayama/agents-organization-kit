@@ -89,7 +89,7 @@ def parts(org, query="", detail=None):
                 "example": "await " + example,
                 "returns": fields,
                 "types": TYPES[detail],
-                "optional": "deliverables: list[str]（案件相対パス）",
+                "optional": "inputs: 参照パス配列、outputs: 提出パス配列（path と target_chars または target_bytes も可）",
                 "submission": "指定時は "
                 + {
                     "consult": "回答",
@@ -97,7 +97,7 @@ def parts(org, query="", detail=None):
                     "review": "review",
                     "meeting": "minutes",
                 }[detail]
-                + " に reported_paths / unreported_paths。実在は未確認",
+                + " に outputs / unreported_outputs。実在は未確認",
                 "failure": "未完了は保留または例外。権限拒否時は再送しない",
             }
         return {

@@ -528,31 +528,57 @@ async def handoff(ctx):
 
 
 def submission(data):
-    """Validate the requested list before any participant is contacted."""
-    if "deliverables" not in data:
-        return {}
-    paths = members(data, "deliverables")
-    for name in paths:
-        path = PurePosixPath(name)
-        require(
-            path.parts
-            and not path.is_absolute()
-            and ".." not in path.parts
-            and str(path) == name == name.strip()
-            and ":" not in name
-            and "\\" not in name
-            and all(c.isprintable() or c == "　" for c in name),
-            "提出物には案件内の正規の相対パスを指定してください",
-        )
-    return {"deliverables": paths}
+    """Validate file contracts before contacting any participant."""
+    result = {}
+    for key in ("inputs", "outputs"):
+        if key not in data:
+            continue
+        files = data[key]
+        require(isinstance(files, list), f"{key} にはパスの配列を指定してください")
+        seen = set()
+        for entry in files:
+            name = entry
+            if key == "outputs" and isinstance(entry, dict):
+                name = entry.get("path")
+                require(
+                    set(entry) <= {"path", "target_chars", "target_bytes"}
+                    and len(entry) <= 2
+                    and all(type(v) is int and v > 0 for k, v in entry.items() if k != "path"),
+                    "サイズ目安は文字数かバイト数の正の整数で指定してください",
+                )
+            require(isinstance(name, str), "パスは文字列で指定してください")
+            path = PurePosixPath(name)
+            require(
+                path.parts
+                and not path.is_absolute()
+                and ".." not in path.parts
+                and str(path) == name == name.strip()
+                and ":" not in name
+                and "\\" not in name
+                and all(c.isprintable() or c == "　" for c in name)
+                and name not in seen,
+                "案件内の重複しない正規の相対パスを指定してください",
+            )
+            seen.add(name)
+        if files:
+            result[key] = files
+    return result
+
+
+def references(files):
+    return {"inputs": files["inputs"]} if "inputs" in files else {}
+
+
+def output_names(data):
+    return [item if isinstance(item, str) else item["path"] for item in data.get("outputs", [])]
 
 
 def submitted(data, reply, key="response"):
     """Match declarations only. Never open an agent-supplied path."""
-    expected = data.get("deliverables")
+    expected = output_names(data)
     if not expected:
         return reply
-    if key == "reported_paths":
+    if key == "outputs":
         paths = reply.get(key)
         names = {p for p in paths if isinstance(p, str)} if isinstance(paths, list) else set()
     else:
@@ -564,8 +590,8 @@ def submitted(data, reply, key="response"):
         )
     return {
         **reply,
-        "reported_paths": [p for p in expected if p in names],
-        "unreported_paths": [p for p in expected if p not in names],
+        "outputs": [p for p in expected if p in names],
+        "unreported_outputs": [p for p in expected if p not in names],
     }
 
 
@@ -597,7 +623,7 @@ async def gated_meeting(ctx):
             gate=opened,
             stage=step,
             role=role,
-            **(files if step == "minutes" else {}),
+            **(files if step == "minutes" else references(files) if step != "select" else {}),
         )
 
     for stage in ("opinions", "proposals"):
@@ -645,13 +671,18 @@ async def meeting(ctx):
     opinions = {}
     for p in people:
         opinion = await ctx.effect(
-            "opinion:" + p, "opinion", role=p, topic=topic, actuals=d.get("actuals")
+            "opinion:" + p,
+            "opinion",
+            role=p,
+            topic=topic,
+            actuals=d.get("actuals"),
+            **references(files),
         )
         opinions[p] = field(opinion, "text")
     proposals = {}
     for p in people:
         proposal = await ctx.effect(
-            "proposal:" + p, "proposal", role=p, topic=topic, opinions=opinions
+            "proposal:" + p, "proposal", role=p, topic=topic, opinions=opinions, **references(files)
         )
         text = field(proposal, "text")
         require(
@@ -660,7 +691,13 @@ async def meeting(ctx):
         proposals[p] = text
     ctx.check("chair", d, chair)
     summary = await ctx.effect(
-        "chair", "chair", role=chair, topic=topic, opinions=opinions, proposals=proposals
+        "chair",
+        "chair",
+        role=chair,
+        topic=topic,
+        opinions=opinions,
+        proposals=proposals,
+        **references(files),
     )
     field(summary, "conclusion")
     field(summary, "reason")
@@ -729,7 +766,7 @@ async def review(ctx):
         require(old <= set(answer.get("disposition", {})), "前回指摘の回答不足")
     return {
         "branch": "pass" if all(v == "pass" for v in checks.values()) else "revise",
-        "review": submitted(d, answer, "reported_paths"),
+        "review": submitted(d, answer, "outputs"),
     }
 
 

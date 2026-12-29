@@ -38,10 +38,10 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         with read_only(org) as db:
             args = route_args(who)
             route = ProjectRoute.current(db, project, args.get("task_id"), options.get("check"))
-        if operation in ("issue", "consult", "review", "minutes"):
+        if operation in ("issue", "consult", "review"):
             format_hint += submission_hint(operation, params)
-            if operation in ("issue", "consult") and "deliverables" in params:
-                prompt_data = {k: v for k, v in params.items() if k != "deliverables"}
+            if "inputs" in params or "outputs" in params:
+                prompt_data = {k: v for k, v in params.items() if k not in ("inputs", "outputs")}
         prompt = encode(
             {
                 "operation": operation,
@@ -178,8 +178,7 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         data = {k: view[k] for k in fields if view.get(k)}
         if stage == "select":
             data["options"] = view["options"]
-        if stage == "minutes":
-            hint += submission_hint(stage, p)
+        hint += submission_hint(stage, p)
         reply = await request(who, stage, view, key, hint, prompt_data=data)
         body = reply["response"]
         choice = body if stage == "select" else ""

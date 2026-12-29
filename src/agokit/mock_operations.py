@@ -76,7 +76,9 @@ class MockOperations:
             "stop_reason": "end_turn",
             "usage": {},
         }
-        files = p.get("deliverables", []) if self.outcome == "pass" else []
+        from .library import output_names
+
+        files = output_names(p) if self.outcome == "pass" else []
         if files:
             message["response"] += "".join(f"\n提出: {path}" for path in files)
         if op == "consult":
@@ -88,7 +90,7 @@ class MockOperations:
             }
         if op == "review":
             return {
-                **({"reported_paths": files} if "deliverables" in p else {}),
+                **({"outputs": files} if "outputs" in p else {}),
                 "checks": dict.fromkeys(
                     p["conditions"], "pass" if self.outcome == "pass" else "fail"
                 ),

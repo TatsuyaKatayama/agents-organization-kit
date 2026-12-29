@@ -87,6 +87,8 @@ def bindings(org, project):
                 "decision": '{"choice":"approve","reason":"ok"}',
                 "review": '{"checks":{"ok":"pass"}}',
             }.get(stage, "answer " + target)
+            if self._testMethodName == "test_minutes_outputs":
+                self.assertEqual("資料.md" in data["response"], stage not in ("select", "decision"))
             if "提出:" in data["response"]:
                 self.assertEqual(stage, "minutes")
                 self.assertIn("会議録.md", data["response"])
@@ -131,12 +133,14 @@ def bindings(org, project):
             row = dict(Queue(db).get(key))
         return asyncio.run(execute(self.org, row))
 
-    def test_minutes_deliverables(self):
-        key = self.submit("meeting", {"topic": "test", "deliverables": ["会議録.md"]})
+    def test_minutes_outputs(self):
+        key = self.submit(
+            "meeting", {"topic": "test", "inputs": ["資料.md"], "outputs": ["会議録.md"]}
+        )
         result = self.execute(key)
         self.assertEqual(result["state"], "completed", result)
-        self.assertEqual(result["minutes"]["reported_paths"], ["会議録.md"])
-        self.assertEqual(result["minutes"]["unreported_paths"], [])
+        self.assertEqual(result["minutes"]["outputs"], ["会議録.md"])
+        self.assertEqual(result["minutes"]["unreported_outputs"], [])
 
     def test_meeting(self):
         key = self.submit("meeting", {"topic": "test"})

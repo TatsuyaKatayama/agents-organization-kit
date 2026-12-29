@@ -310,13 +310,35 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.lib().run("i", "improve", d))["state"], "completed")
         self.assertEqual(self.count("change"), 1)
 
+    async def test_file_contract(self):
+        from agokit.library_adapters import submission_hint
+
+        self.ops["consult"] = lambda p: {"response": "提出: a.txt"}
+        request = {**C, "inputs": ["src.md"], "outputs": [{"path": "a.txt", "target_chars": 100}]}
+        reply = await self.lib().run("files", "consult", request)
+        self.assertEqual(reply["answer"]["outputs"], ["a.txt"])
+        hint = submission_hint("consult", self.calls[0][1])
+        self.assertIn("src.md", hint)
+        self.assertIn("100", hint)
+        self.assertNotIn("全文", hint)
+        for i, data in enumerate(
+            [
+                {"inputs": ["../bad"]},
+                {"outputs": [{"path": "x", "target_chars": 0}]},
+                {"outputs": [{"path": "x", "target_bytes": 1, "target_chars": 5}]},
+            ]
+        ):
+            r = await self.lib().run(f"invalid{i}", "consult", {**C, **data})
+            self.assertEqual(r["state"], "held")
+        self.assertEqual(len(self.calls), 1)
+
     async def test_submitted_paths(self):
         self.ops["consult"] = lambda p: {"response": "提出: result.md\n提出: ../other.md"}
-        r = await self.lib().run("paths", "consult", {**C, "deliverables": ["result.md", "b.md"]})
-        self.assertEqual(r["answer"]["reported_paths"], ["result.md"])
-        self.assertEqual(r["answer"]["unreported_paths"], ["b.md"])
+        r = await self.lib().run("paths", "consult", {**C, "outputs": ["result.md", "b.md"]})
+        self.assertEqual(r["answer"]["outputs"], ["result.md"])
+        self.assertEqual(r["answer"]["unreported_outputs"], ["b.md"])
         for i, files in enumerate([["../bad"], ["/tmp/a"], ["C:/a"], ["a", "a"], ["a\nb"]]):
-            result = await self.lib().run("bad" + str(i), "meeting", {**M, "deliverables": files})
+            result = await self.lib().run("bad" + str(i), "meeting", {**M, "outputs": files})
             self.assertEqual(result["state"], "held")
         self.assertEqual(len(self.calls), 1)
 
