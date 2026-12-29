@@ -167,8 +167,12 @@ def _workflow_context(ctx, identity, job, deployment, pinned):
     )
 
 
-def _files(inputs, outputs):
-    return {k: v for k, v in (("inputs", inputs), ("outputs", outputs)) if v is not None}
+def _files(inputs, outputs, resubmit):
+    return {
+        k: v
+        for k, v in (("inputs", inputs), ("outputs", outputs), ("resubmit", resubmit))
+        if v is not None
+    }
 
 
 @dataclass(frozen=True)
@@ -243,11 +247,12 @@ class Context:
         bridge=None,
         inputs=None,
         outputs=None,
+        resubmit=None,
         key=None,
     ):
         """Same journal as standard consult, preserving the ACP response envelope."""
         data = {"role": role, "question": question}
-        data.update(_files(inputs, outputs))
+        data.update(_files(inputs, outputs, resubmit))
         if source is not None or refs or bridge is not None or timeout != DEFAULT_TIMEOUT:
             data.update(timeout=timeout, source=source, refs=repr(refs), bridge=bridge is not None)
         result = await self._simple(
@@ -264,13 +269,28 @@ class Context:
             answer["management"] = ToolResult(**answer["management"])
         return answer
 
-    async def instruct(self, recipient, instruction, *, inputs=None, outputs=None, key=None):
-        data = {"recipient": recipient, "instruction": instruction, **_files(inputs, outputs)}
+    async def instruct(
+        self, recipient, instruction, *, inputs=None, outputs=None, resubmit=None, key=None
+    ):
+        data = {
+            "recipient": recipient,
+            "instruction": instruction,
+            **_files(inputs, outputs, resubmit),
+        }
         result = await self._simple("instruction", data, key)
         return result["report"]
 
     async def audit(
-        self, author, reviewer, artifact, conditions, *, inputs=None, outputs=None, key=None
+        self,
+        author,
+        reviewer,
+        artifact,
+        conditions,
+        *,
+        inputs=None,
+        outputs=None,
+        resubmit=None,
+        key=None,
     ):
         return await self._simple(
             "review",
@@ -279,7 +299,7 @@ class Context:
                 "reviewer": reviewer,
                 "artifact": artifact,
                 "conditions": conditions,
-                **_files(inputs, outputs),
+                **_files(inputs, outputs, resubmit),
             },
             key,
         )
@@ -294,6 +314,7 @@ class Context:
         recorder=None,
         inputs=None,
         outputs=None,
+        resubmit=None,
         key=None,
     ):
         return await self._simple(
@@ -304,7 +325,7 @@ class Context:
                 "topic": topic,
                 "organizer": organizer or self.role,
                 "recorder": recorder or chair,
-                **_files(inputs, outputs),
+                **_files(inputs, outputs, resubmit),
             },
             key,
         )

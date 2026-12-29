@@ -6,12 +6,13 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import MappingProxyType
 
 from . import conversation, dialogue
 from .execution import OnHold
 from .mediation import ContactDenied, Denied
+from .output_probe import valid_path
 from .run_store import FINAL, RunStore, Unknown, digest, encode
 
 Operation = Callable[[dict, str], Awaitable[dict]]
@@ -546,22 +547,17 @@ def submission(data):
                     and all(type(v) is int and v > 0 for k, v in entry.items() if k != "path"),
                     "サイズ目安は文字数かバイト数の正の整数で指定してください",
                 )
-            require(isinstance(name, str), "パスは文字列で指定してください")
-            path = PurePosixPath(name)
             require(
-                path.parts
-                and not path.is_absolute()
-                and ".." not in path.parts
-                and str(path) == name == name.strip()
-                and ":" not in name
-                and "\\" not in name
-                and all(c.isprintable() or c == "　" for c in name)
-                and name not in seen,
+                valid_path(name) and name not in seen,
                 "案件内の重複しない正規の相対パスを指定してください",
             )
             seen.add(name)
         if files:
             result[key] = files
+    if "resubmit" in data:
+        require(type(data["resubmit"]) is bool, "resubmit は真偽値です")
+        if result.get("outputs"):
+            result["resubmit"] = data["resubmit"]
     return result
 
 
@@ -588,9 +584,16 @@ def submitted(data, reply, key="response"):
             if isinstance(body, str)
             else set()
         )
+    collected = reply.get("collection")
+    found = (
+        {row["path"] for row in collected["files"] if row["state"] in ("created", "updated")}
+        if collected is not None
+        else set()
+    )
     return {
         **reply,
-        "outputs": [p for p in expected if p in names],
+        "outputs": [p for p in expected if p in found],
+        "uncollected_outputs": [p for p in expected if p not in found],
         "unreported_outputs": [p for p in expected if p not in names],
     }
 
@@ -634,11 +637,15 @@ async def gated_meeting(ctx):
         ("minutes", "recorder"),
         ("select", "organizer"),
     ):
-        await act(stage, d[key])
+        turn = await act(stage, d[key])
+        if stage == "minutes":
+            evidence = {k: v for k, v in turn.items() if k == "collection"}
     record = await ctx.effect("finish", "meeting_finish", gate=opened)
     result = {
         "record": record,
-        "minutes": submitted(d, {"ref": digest(record), "text": record["minutes"]}, "text"),
+        "minutes": submitted(
+            d, {"ref": digest(record), "text": record["minutes"], **evidence}, "text"
+        ),
         "branch": "report",
     }
     if record["choice"] != "report":

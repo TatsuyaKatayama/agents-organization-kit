@@ -97,7 +97,7 @@ def parts(org, query="", detail=None):
                     "review": "review",
                     "meeting": "minutes",
                 }[detail]
-                + " に outputs / unreported_outputs。実在は未確認",
+                + " に outputs（新規・更新）/ uncollected_outputs / collection。resubmit=False で再提出依頼なし",
                 "failure": "未完了は保留または例外。権限拒否時は再送しない",
             }
         return {
