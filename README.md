@@ -59,10 +59,12 @@ agokit job list --project demo
 
 ## 実際の組織を運用する
 
-1. **初期構築**　管理 PC で `agokit setup ../MyOrg` を実行します。秘書・組織設計担当・組織レビュワーの定義が用意されます。担当者との通信には認証済みの ACP 対応ハーネスが必要です。
-2. **組織設計**　[初期構築の手順](docs/manual/初期セットアップ.md)で接続と共通環境を確認し、秘書が目的・予算・役割・決裁権と最初の業務手順を整理します。必要に応じて[独立審査](docs/manual/組織設計.md)を利用します。
-3. **配置**　[遠隔初期構築の利用手順](docs/manual/遠隔初期構築の利用手順.md)に沿って定義・スキルを配置し、個別ツールを準備します。接続試験を済ませ、承認した構成を適用します。
-4. **起動と委託**　組織ディレクトリで `agokit start` を実行します。配置先で各担当の役割・相談先・提出先を確認します。`agokit service submit 依頼.json` で常駐サービスへ委託し、`agokit service show 実行ID` で状態を確認します。[依頼の例](docs/manual/業務運用.md#依頼例)
+[初期セットアップ](docs/manual/初期セットアップ.md)の目的別索引から、必要な節だけ参照してください。[5種のACP配置](docs/manual/エージェント配置.md#ハーネスに定義を読ませる)は KAS、Codex、agy、Muse Code、Claude Code が対象です。[実機確認の範囲](docs/design/ACP通信/ハーネス追加.md#配布対応後の検証)はハーネスごとに異なります。
+
+1. **初期構築**　管理 PC で `agokit init ../MyOrg` を実行し、`cd ../MyOrg` で組織に移ります。秘書・組織設計担当・組織レビュワーのひな形が用意されます。
+2. **組織設計**　秘書が目的・予算・役割・決裁権を整理し、[最初の業務手順を検証](docs/manual/ワークフロー構築.md)します。必要に応じて[独立審査](docs/manual/組織設計.md)を利用します。
+3. **配置**　[配置と接続](docs/manual/初期セットアップ.md#配置と接続)に沿って定義・スキルを配布し、接続試験後に承認済みの構成を適用します。
+4. **起動と委託**　`agokit start` 後に[稼働状態](docs/manual/初期セットアップ.md#起動と業務開始)を確認します。`agokit service submit 依頼.json` で委託し、`agokit service show 実行ID` で状態を確認します。[依頼の例](docs/manual/業務運用.md#依頼例)
 5. **終了**　`agokit status` で未完了の処理と受付世代を確認し、`agokit stop --generation 受付世代 --wait 10` で受付を終了します。
 
 ### 中断と再開
@@ -100,10 +102,10 @@ python -m tests.integration.card_game.cards
 
 ### GitHub Actions
 
-[Core tests](.github/workflows/ci.yml) は `feature/**`・`develop`・`main` への push と、
-`develop`・`main` 宛てのプルリクエストで実行します。Windows と Ubuntu のそれぞれで
+[Core tests](.github/workflows/ci.yml) は `feature/**`・`release/**`・`develop`・`main` への push と、
+`release/**`・`develop`・`main` 宛てのプルリクエストで実行します。Windows と Ubuntu のそれぞれで
 Python 3.11 と 3.14 を使い、パッケージのインストール、依存関係、CLI 起動、全テストを確認します。
-コードの静的検査と書式チェックは Ruff で行います。
+[5種のACP試験](tests/test_acp_profiles.py)にはローカルの模擬プロセスを使います。静的検査と書式チェックは Ruff で行います。
 
 ローカルで同じ検査を行う場合は、本体をインストールした仮想環境で以下も実行します。
 

@@ -2,6 +2,8 @@
 
 ## コア変更時の隔離試験
 
+CI は [5種のローカル模擬試験](../test_acp_profiles.py)を通常の unittest で実行する。以下の実機用スクリプトはCI対象外。新規3種は `--target agy`、`--target muse`、`--target claude`。WindowsからWSLを選ぶ場合は `--wsl-exe /絶対パス/実行ファイル` と `--distro 配布名` を指定する。Claude は claude-agent-acp を指定。Muse の実機試験は隔離先を信頼するため、親ディレクトリの設定も確認する。
+
 `python tests/live/harness.py --target kas --case all` で依頼数だけを確認する。課金承認後に限り `--run` を追加。普段の設立やCIでは実行しない。
 
 - KAS は `--distro ubuntu_of_kiro1 --kiro /絶対パス/kiro-cli`、Windows は `--target codex`。必要なら `--adapter C:\\…\\codex-acp\\dist\\index.js` で Node の入口を指定。モデル変更時は `--model ID`。
@@ -43,13 +45,15 @@ $trial = "trial02"
 
 試験名と2つの絶対パスを置き換え、秘書に次の依頼を渡す。パスに空白があっても引数は2要素とする。
 
-> CLI で tests/live/runs/試験名 に新しい組織を作ってください。生成された agents/secretary.md と共有管理スキルを読み、cards 案件と cards チームを作成してください。起案と決裁は秘書のみです。担当者は A、B、C の3人で、各人の ID・配置名・役割名は同じ大文字1文字です。local という実行基盤に「Node の絶対パス」「アダプターの絶対パス」を指定してください。全員に共有スキル card-report だけを割り当ててください。担当者はツールを使わず、自分宛てのカードを player に自分の ID、value に整数を持つ JSON オブジェクト1個だけで報告します。まだ担当者に依頼しないでください。構成作業を記録した場合は完了し、セッションを閉じてください。
+> CLI で tests/live/runs/試験名 に新しい組織を作ってください。生成された agents/secretary.md と共有管理スキルを読み、cards 案件と cards チームを作成してください。起案と決裁は秘書のみです。担当者は A、B、C の3人で、各人の ID・配置名・役割名は同じ大文字1文字です。local という実行基盤に「Node の絶対パス」「アダプターの絶対パス」を指定してください。全員に共有スキル card-report だけを割り当ててください。担当者は配布された card-report の参照に限り読取ツールを使ってよいものとし、自分宛てのカードを player に自分の ID、value に整数を持つ JSON オブジェクト1個だけで報告します。まだ担当者に依頼しないでください。構成作業を記録した場合は完了し、セッションを閉じてください。
 
 ```powershell
 python tests/live/check.py setup $trial --command $node $adapter
 ```
 
 構成とスキル本文を確認する。ここで終了すれば担当者の利用枠は消費しない。
+
+配布ありのカード試験では、完了した読取（ACP の kind が read）だけを許容する。操作名には依存しない。台帳にツール引数を保存しないため、参照先のパスまでは検証できない。配布なしの場合は従来どおりツール使用不可。
 
 ## 2　実LLMにカードを報告させる
 

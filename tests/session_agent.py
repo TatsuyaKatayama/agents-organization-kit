@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from pathlib import Path
 
 
 def emit(message):
@@ -23,10 +24,28 @@ def text(value, session="example"):
 def main():
     sys.stdin.reconfigure(encoding="utf-8")
     mode = sys.argv[1]
+    native = (
+        sys.argv[2]
+        if len(sys.argv) > 2 and sys.argv[2] in ("kiro", "codex", "agy", "claude", "muse")
+        else None
+    )
     resumed = False
     for line in sys.stdin:
         req = json.loads(line)
         method = req["method"]
+        if native and method in ("session/new", "session/load", "session/resume"):
+            params = req["params"]
+            cwd = Path(params["cwd"])
+            assert cwd.resolve() == Path.cwd()
+            role = {"claude": "CLAUDE.md", "kiro": ".kiro/agents/agokit-checker.json"}.get(
+                native, "AGENTS.md"
+            )
+            skills = ".claude" if native == "claude" else ".agents"
+            assert (cwd / role).is_file()
+            assert (cwd / skills / "skills/review/SKILL.md").is_file()
+            assert not (cwd / skills / "skills/agokit-management").exists()
+            if cwd.parent.name == ".agokit-roles":
+                assert params["additionalDirectories"] == [str(cwd.parent.parent)]
         if method == "initialize":
             caps = {
                 "resume": {"sessionCapabilities": {"resume": {}}},
@@ -48,6 +67,29 @@ def main():
                 text("old-message")
             result = {}
         elif method == "session/prompt":
+            if native:
+                emit(
+                    {
+                        "id": 43,
+                        "method": "session/request_permission",
+                        "params": {
+                            "sessionId": "example",
+                            "toolCall": {"toolCallId": "read"},
+                            "options": [{"optionId": "once", "name": "once", "kind": "allow_once"}],
+                        },
+                    }
+                )
+                answer = json.loads(next(sys.stdin))
+                assert answer["result"]["outcome"]["optionId"] == "once"
+                update(
+                    {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "read",
+                        "title": "read",
+                        "kind": "read",
+                        "status": "completed",
+                    }
+                )
             if mode == "tools":
                 update(
                     {
@@ -139,6 +181,11 @@ def main():
             }
         else:
             continue
+        if native == "kiro" and method in ("session/new", "session/load", "session/resume"):
+            result["modes"] = {
+                "currentModeId": "agokit-checker",
+                "availableModes": [{"id": "agokit-checker", "name": "checker"}],
+            }
         emit({"id": req["id"], "result": result})
 
 

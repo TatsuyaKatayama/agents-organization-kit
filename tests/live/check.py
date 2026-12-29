@@ -79,6 +79,15 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
+def successful_reads(calls):
+    return bool(calls) and all(
+        item["kind"] == "read"
+        and item["completed"] > 0
+        and not any(item[key] for key in ("failed", "unknown", "cancelled"))
+        for item in calls
+    )
+
+
 def check_call(org, db, call, player):
     job = db.show_job(call["job"])
     require(
@@ -93,10 +102,17 @@ def check_call(org, db, call, player):
     )
     kinds = {e["note"] for e in job["events"] if e["kind"] == "acp"}
     require("agent_message_chunk" in kinds, f"{player}: 応答通知なし")
-    require(
-        not kinds.intersection({"tool_call", "tool_call_update", "permission_cancelled"}),
-        f"{player}: ツール使用の通知あり",
-    )
+    require("permission_cancelled" not in kinds, f"{player}: 権限要求の取消あり")
+    if kinds.intersection({"tool_call", "tool_call_update"}):
+        row = db.db.execute("SELECT usage FROM acp_turns WHERE session=?", (call["id"],)).fetchone()
+        dep = Deployment.load(org, player)
+        require(
+            row is not None
+            and dep.delivery
+            and set(dep.skills) == {"card-report"}
+            and successful_reads(json.loads(row[0] or "{}").get("observed_tools")),
+            f"{player}: 配布スキル参照用の読取以外、または未確認の操作あり",
+        )
     return job
 
 

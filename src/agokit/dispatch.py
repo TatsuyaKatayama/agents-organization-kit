@@ -1,6 +1,7 @@
 """One ACP turn per CLI invocation. No transaction spans a network or process wait."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
@@ -24,6 +25,22 @@ from .organization import Organization
 from .tool_usage import Calls
 
 
+@asynccontextmanager
+async def _turn_process(client, *args, **kwargs):
+    """Only separate teardown errors after the turn body returned normally."""
+    finished = False
+    try:
+        async with spawn_agent_process(client, *args, **kwargs) as (conn, process):
+            yield conn
+            finished = True
+    except Exception as exc:
+        if not finished:
+            raise
+        if isinstance(exc, ProcessLookupError) and process.returncode is not None:
+            return
+        client.usage["shutdown_warning"] = type(exc).__name__
+
+
 class ActivityClient:
     def __init__(self, org, session, job):
         self.org = org
@@ -32,6 +49,8 @@ class ActivityClient:
         self.external_id = None
         self.meter = Meter()
         self.chunks = []
+        self.messages = {}
+        self.phases = {}
         self.business_task = None
         self.attempted = False
         self.restricted = False
@@ -75,6 +94,26 @@ class ActivityClient:
         self.previous = kind
         self.last_sample = monotonic()
 
+    def receive_text(self, update):
+        before = len(self.chunks)
+        self.meter.accept(update.content.text, self.chunks)
+        if len(self.chunks) <= before:
+            return
+        phase = harness.message_phase(update.field_meta or {})
+        key = (update.message_id, None if update.message_id else phase)
+        self.messages.setdefault(key, []).append(self.chunks[-1])
+        if phase:
+            self.phases[key] = phase
+
+    def select_answer(self):
+        # Unlabelled streams without IDs remain a single message.
+        if self.chunks and self.messages:
+            candidates = [k for k in self.messages if self.phases.get(k) != "commentary"]
+            finals = [k for k in candidates if self.phases.get(k) == "final_answer"]
+            self.chunks = self.messages[(finals or candidates)[-1]] if candidates else []
+        self.messages.clear()
+        self.phases.clear()
+
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
@@ -88,7 +127,7 @@ class ActivityClient:
             if update.cost is not None:
                 self.usage["cost"] = update.cost.model_dump(include={"amount", "currency"})
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
-            self.meter.accept(update.content.text, self.chunks)
+            self.receive_text(update)
         # Keep update types, never raw reasoning, tool data or response text.
         # Sample a continuous stream without a database transaction per token.
         kind = update.session_update
@@ -143,13 +182,13 @@ async def _turn(client, deployment, cwd, task, connected):
         else:
             argv, agent_cwd = await asyncio.to_thread(wsl.launch, argv, cwd)
     client.connection_stage = "spawn"
-    async with spawn_agent_process(
+    async with _turn_process(
         client,
         *argv,
         cwd=cwd,
         use_unstable_protocol=True,  # SDK 1.1 gates auth/status_update behind this flag.
         transport_kwargs={"stderr": asyncio.subprocess.DEVNULL, "limit": 4 * 1024 * 1024},
-    ) as (conn, _process):
+    ) as conn:
         client.connection_stage = "initialize"
         info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
         if info.protocol_version != PROTOCOL_VERSION:
@@ -162,7 +201,7 @@ async def _turn(client, deployment, cwd, task, connected):
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
-            if native in ("codex", "kiro"):
+            if native:
                 args["additional_directories"] = [project]
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
@@ -225,6 +264,7 @@ async def _turn(client, deployment, cwd, task, connected):
             )
         client.attempted = True
         result = await bounded_prompt(client, conn, prompt, client.org, event)
+        client.select_answer()
         if client.usage["model"].get("mismatch"):
             client.chunks.clear()
             return "model_changed"

@@ -38,14 +38,26 @@ def failure(stage, error):
 
 def kind(command):
     argv = command[4:] if wsl.distribution(command) else command
-    exe = PureWindowsPath(argv[0]).stem.lower()
-    if exe == "kiro-cli" and argv[1:2] == ["acp"]:
-        return "kiro"
-    if exe == "codex-acp" or (
-        exe == "node" and len(argv) > 1 and "codex-acp" in PureWindowsPath(argv[1]).parts
-    ):
-        return "codex"
+    path = PureWindowsPath(argv[0])
+    exe = (
+        path.stem.lower() if path.suffix.lower() in (".exe", ".cmd", ".bat") else path.name.lower()
+    )
+    if exe in ("kiro-cli", "agy", "antigravity", "muse") and argv[1:2] == ["acp"]:
+        return {"kiro-cli": "kiro", "agy": "agy", "antigravity": "agy", "muse": "muse"}.get(exe)
+    for adapter, native in (("codex-acp", "codex"), ("claude-agent-acp", "claude")):
+        if exe == adapter or (
+            exe == "node" and len(argv) > 1 and adapter in PureWindowsPath(argv[1]).parts
+        ):
+            return native
     return None
+
+
+def message_phase(meta):
+    """Only interpret recognised vendor metadata, never infer a phase from prose."""
+    vendor = meta.get("jetbrains")
+    air = vendor.get("air") if isinstance(vendor, dict) else None
+    phase = air.get("phase") if isinstance(air, dict) else None
+    return phase if phase in ("commentary", "final_answer") else None
 
 
 def kiro_tools(config):
@@ -93,9 +105,8 @@ def launch_role(target, project, asset_path):
 
 def files(root, target, native):
     """Render only the selected role and its transitive skill set."""
-    if native == "codex":
-        yield "AGENTS.md", target.instructions.encode()
-    else:
+    folder = ".claude" if native == "claude" else ".agents"
+    if native == "kiro":
         role = "agokit-" + target.agent
         config = {
             "name": role,
@@ -105,25 +116,31 @@ def files(root, target, native):
             "resources": ["skill://" + key for key in target.skills],
         }
         yield f".kiro/agents/{role}.json", json.dumps(config, ensure_ascii=False).encode()
+    else:
+        if native == "muse" and "--trust-workspace" not in target.command:
+            raise ValueError(
+                "Muse の定義とスキルを読ませるには、配布先の信頼範囲を確認し muse acp --trust-workspace を明示してください。"
+            )
+        yield "CLAUDE.md" if native == "claude" else "AGENTS.md", target.instructions.encode()
     from .starter import guide_paths
 
     for name in guide_paths(root, target):
         path = root / name
         if path.resolve() != path:
             raise ValueError("管理手順のリンク先を確認してください。")
-        yield ".agents/" + name, path.read_bytes()
+        yield folder + "/" + name, path.read_bytes()
     for key, body in target.skills.items():
         source = root / "skills" / key / "SKILL.md"
         if source.resolve() != source:
             raise ValueError("スキル定義のリンク先を確認してください。")
         meta, _ = read_markdown(source)
         if isinstance(meta.get("description"), str) and meta["description"].strip():
-            yield f".agents/skills/{key}/SKILL.md", source.read_bytes()
+            yield f"{folder}/skills/{key}/SKILL.md", source.read_bytes()
             continue
         description = body.splitlines()[0].lstrip("# ").strip()[:100] or key
         header = json.dumps(description, ensure_ascii=False)
         yield (
-            f".agents/skills/{key}/SKILL.md",
+            f"{folder}/skills/{key}/SKILL.md",
             f"---\nname: {key}\ndescription: {header}\n---\n{body}\n".encode(),
         )
 
@@ -132,7 +149,7 @@ async def new_session(conn, cwd, target, *, native=None, project=None):
     options = {}
     if native == "kiro":
         options["kiro"] = {"modeId": "agokit-" + target.agent}
-    if native in ("codex", "kiro") and project:
+    if native and project:
         options["additional_directories"] = [project]
     session = await conn.new_session(cwd=cwd, mcp_servers=[], **options)
     verify_role(session, target, native)

@@ -18,7 +18,7 @@ from agokit.deployment import Deployment
 
 class LiveHarnessTests(unittest.TestCase):
     def test_opt_in(self):
-        for name in ("kas", "codex"):
+        for name in ("kas", "codex", "claude", "agy", "muse"):
             with (
                 patch.object(live, "configure") as configure,
                 redirect_stdout(io.StringIO()) as out,

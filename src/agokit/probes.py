@@ -143,11 +143,11 @@ async def probe_workspace(org, target, project, trial, *, read_only=False, asset
     root = org.workspace(project)
     argv, remote = target.command, str(root)
     cwd = root
-    if target.native == "kiro":
+    if target.native:
         from .harness import project_path
 
         if not asset_path:
-            raise ValueError("KAS の配置定義を準備してください。")
+            raise ValueError("ハーネスの配置定義を準備してください。")
         remote = str(await asyncio.to_thread(project_path, target, root))
         argv = await asyncio.to_thread(launch_at, target, asset_path)
         if not target.remote and not wsl.distribution(target.command):
@@ -172,8 +172,10 @@ async def probe_workspace(org, target, project, trial, *, read_only=False, asset
             info = await conn.initialize(protocol_version=PROTOCOL_VERSION)
             if info.protocol_version != PROTOCOL_VERSION:
                 raise ValueError("ACP バージョン不一致")
-            if target.native == "kiro":
-                session = await new_session(conn, asset_path, target, native="kiro", project=remote)
+            if target.native:
+                session = await new_session(
+                    conn, asset_path, target, native=target.native, project=remote
+                )
             else:
                 session = await conn.new_session(cwd=remote, mcp_servers=[])
             client.external_id = session.session_id
