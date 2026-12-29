@@ -350,12 +350,14 @@ def register(commands):
             cmd.add_argument("--wait", type=float, default=0)
 
 
-def control(org, action, command_id, *, generation=None, wait=0, force=False):
+def control(org, action, command_id, *, generation=None, wait=0, force=False, guard=None):
     if not math.isfinite(wait) or wait < 0:
         raise ValueError("終了待ちには0以上の秒数を指定してください。")
     deadline = time.monotonic() + wait
     with connect(org) as ledger:
         service = OperationService(ledger)
+        if guard:
+            guard(ledger)
         result = service._command(action, generation, command_id, force=force)
     from .service_worker import alive, ensure
 

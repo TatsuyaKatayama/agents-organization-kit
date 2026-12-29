@@ -110,29 +110,34 @@ def _evidence(ledger, key, name, info):
     ).fetchone()
 
 
+def needs_stop(row, plan, ledger):
+    from .service_worker import can_reload
+
+    if row["state"] == "closed":
+        return False
+    changes = json.loads(plan["report"])["changes"]
+
+    def reloadable(path):
+        if path.startswith("agents/"):
+            # A role edit can be reloaded, adding/removing a role requires a closed intake.
+            return all(
+                (ledger.org.base / ".agokit" / "versions" / version / path).is_file()
+                for version in (row["config"], plan["config"])
+            )
+        return path.startswith(("workflows/", "skills/"))
+
+    return not (
+        row["state"] == "open"
+        and changes
+        and all(reloadable(p) for p in changes)
+        and can_reload(ledger.db, row["generation"])
+    )
+
+
 def _check_idle(ledger, plan):
     row = OperationService(ledger).row()
-    if row and row["state"] != "closed":
-        from .service_worker import can_reload
-
-        changes = json.loads(plan["report"])["changes"]
-
-        def reloadable(path):
-            if path.startswith("agents/"):
-                # A role edit can be reloaded, adding/removing a role requires a closed intake.
-                return all(
-                    (ledger.org.base / ".agokit" / "versions" / version / path).is_file()
-                    for version in (row["config"], plan["config"])
-                )
-            return path.startswith(("workflows/", "skills/"))
-
-        if not (
-            row["state"] == "open"
-            and changes
-            and all(reloadable(p) for p in changes)
-            and can_reload(ledger.db, row["generation"])
-        ):
-            raise OnHold("適用前に agokit stop で受付を終了してください。")
+    if row and needs_stop(row, plan, ledger):
+        raise OnHold("適用前に agokit stop で受付を終了してください。")
     if (row["revision"] if row else 0) != plan["base_revision"]:
         raise OnHold("受付状態が変わりました。setup で候補を再取得してください。")
     from .operations import check_idle_work

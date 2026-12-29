@@ -94,6 +94,41 @@ class DeliveryTest(OrganizationCase):
         self.assertIn("deployment test second", str(expired["next_actions"]))
         self.assertNotIn("distribute second", str(expired["next_actions"]))
 
+    def test_update_intake(self):
+        self.run_cli(*self.distribute, "--apply")
+        self.run_cli(*self.test_cmd)
+        self.run_cli(*self.apply)
+        first = self.run_cli("start")
+        self.run_cli("project", "create", "demo")
+        approved = self.run_cli(
+            "workflow", "run", "request", "pending", "--team", "demo", "--project", "demo"
+        )
+        self.assertEqual(approved["state"], "approval")
+        pending = self.run_cli("status")["pending"]["jobs"]
+        self.definition.write_text(self.definition.read_text() + "tools: [python-version]\n")
+        with patch("agokit.update.delivery.transfer", side_effect=ValueError("unreachable")):
+            self.assertIn("unreachable", self.run_cli("update", error=True))
+        restored = self.run_cli("status")
+        self.assertEqual(restored["config"], first["config"])
+        self.assertEqual(restored["service"]["state"], "ready")
+        self.assertEqual(restored["generation"], 2)
+        from agokit.intake import activity
+
+        with activity(Organization.load(self.root), "ask", ["busy"]):
+            self.assertIn("実行中", self.run_cli("update", error=True))
+        self.assertEqual(self.run_cli("status")["generation"], 2)
+        updated = self.run_cli("update")
+        self.assertTrue(updated["restarted"])
+        self.assertEqual(updated["generation"], 3)
+        self.assertEqual(self.run_cli("status")["pending"]["jobs"], pending)
+        self.assertEqual(self.run_cli("status")["service"]["state"], "ready")
+        self.assertNotEqual(first["config"], updated["config"])
+        self.assertEqual(self.run_cli("update")["state"], "unchanged")
+        self.run_cli("stop", "--wait", "10")
+        self.definition.write_text(self.definition.read_text() + "# closed\n")
+        self.run_cli("update")
+        self.assertEqual(self.run_cli("status")["state"], "closed")
+
     def test_incremental(self):
         original = self.run_cli(*self.distribute, "--apply")["path"]
         self.run_cli(*self.test_cmd)
