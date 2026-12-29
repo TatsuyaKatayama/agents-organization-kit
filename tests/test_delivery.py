@@ -71,6 +71,36 @@ class DeliveryTest(OrganizationCase):
         self.assertIn("配布先", self.run_cli(*ask, error=True))
         self.assertFalse(self.run_cli("deployment", "standby", self.name, exit_code=1)["ok"])
 
+    def test_incremental(self):
+        original = self.run_cli(*self.distribute, "--apply")["path"]
+        self.run_cli(*self.test_cmd)
+        self.run_cli(*self.apply)
+        Path("workflows/simple.py").write_text("async def run(ctx, task): return task")
+        with patch("agokit.setup.probes.probe", side_effect=AssertionError):
+            plan = self.run_cli("setup")
+            key = plan["candidate"]
+            self.assertEqual(plan["next_actions"], [f"agokit setup --apply {key}"])
+            self.run_cli("setup", "--apply", key)
+            self.assertEqual(self.run_cli("status")["machines"][self.name]["path"], original)
+            Path("skills/base/SKILL.md").write_text("---\nname: base\n---\nRevised")
+            plan = self.run_cli("setup")
+            key = plan["candidate"]
+            self.assertIn("deployment distribute", str(plan["next_actions"]))
+            self.assertIn("全配置", self.run_cli("setup", "--apply", key, error=True))
+            changed = self.run_cli(
+                "deployment", "distribute", self.name, "--candidate", key, "--apply"
+            )
+            self.assertNotEqual(changed["path"], original)
+            self.assertEqual(self.run_cli("setup")["next_actions"], [f"agokit setup --apply {key}"])
+            self.run_cli("setup", "--apply", key)
+            self.assertEqual(self.run_cli("status")["machines"][self.name]["path"], changed["path"])
+            Path("workflows/simple.py").write_text("async def run(ctx, task): return 1")
+            key = self.run_cli("setup")["candidate"]
+            (Path(changed["path"]) / "agents/checker.md").write_text("tampered")
+            self.assertIn("配布先", self.run_cli("setup", "--apply", key, error=True))
+        self.definition.write_text(self.definition.read_text() + "model: another\n")
+        self.assertNotIn("reuse_test", self.run_cli("setup")["deployments"][self.name])
+
     def test_failed_delivery_does_not_unlock_probe(self):
         actions = self.run_cli("setup")["next_actions"]
         with patch("agokit.delivery.transfer", side_effect=ValueError("unavailable")):
