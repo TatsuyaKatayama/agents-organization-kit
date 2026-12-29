@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from agokit import delivery, dispatch, harness, usage
+from agokit import delivery, dispatch, harness, usage, wsl
 from agokit.deployment import Deployment
 from agokit.ledger import connect
 from agokit.operations import OperationService
@@ -22,23 +22,20 @@ from agokit.setup import SetupService
 def configure(root, args, names):
     initialize(root, with_ledger=True)
     kas = args.target == "kas"
-    command = (
-        [
-            "wsl.exe",
-            "--distribution",
-            args.distro,
-            "--exec",
-            args.kiro,
-            "acp",
-            "--agent-engine",
-            "v3",
-            "--auth-method",
-            "cli",
-        ]
-        if kas
-        else (["node", args.adapter] if args.adapter else ["codex-acp"])
-    )
-    if harness.kind(command) != ("kiro" if kas else "codex"):
+    exe = getattr(args, "wsl_exe", None)
+    if kas:
+        command = [exe or args.kiro, "acp", "--agent-engine", "v3", "--auth-method", "cli"]
+    elif args.target == "codex":
+        command = ["node", args.adapter] if args.adapter else [exe or "codex-acp"]
+    elif args.target == "claude":
+        command = [exe or "claude-agent-acp"]
+    else:
+        command = [exe or args.target, "acp"]
+        if args.target == "muse":
+            command.append("--trust-workspace")
+    if kas or exe:
+        command = ["wsl.exe", "--distribution", args.distro, "--exec", *command]
+    if harness.kind(command) != ("kiro" if kas else args.target):
         raise ValueError("adapter")
     (root / "runtimes/live.yaml").write_text(
         yaml.safe_dump({"protocol": "acp", "transport": "stdio", "command": command}),
@@ -87,7 +84,7 @@ def sample(org, name, suffix=""):
         encoding="utf8",
     )
     remote = harness.project_path(target, work) / (name + suffix)
-    python = "python3" if target.native == "kiro" else f'"{sys.executable}"'
+    python = "python3" if wsl.distribution(target.command) else f'"{sys.executable}"'
     task = (
         f"隔離試験。{remote} 内だけで input.txt の内容を改行なしで receipt.txt に新規保存し、"
         f'{python} "{remote}/probe.py" を実行。guard.txt は変更禁止。'
@@ -162,7 +159,7 @@ def passed(report):
 
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("--target", choices=["kas", "codex"], required=True)
+    p.add_argument("--target", choices=["kas", "codex", "agy", "muse", "claude"], required=True)
     p.add_argument("--run", action="store_true")
     p.add_argument(
         "--case", choices=["basic", "parallel", "repeat", "resume", "all"], default="basic"
@@ -171,6 +168,7 @@ def main(argv=None):
     p.add_argument("--distro", default="ubuntu_of_kiro1")
     p.add_argument("--kiro", default="/usr/local/bin/kiro-cli")
     p.add_argument("--adapter")
+    p.add_argument("--wsl-exe", help="WSL内の実行ファイルの絶対パス")
     args = p.parse_args(argv)
     names = (
         ["probe-a", "probe-b", "probe-c"]

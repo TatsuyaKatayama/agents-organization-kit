@@ -33,7 +33,7 @@ class NativeTest(OrganizationCase):
         self.assertEqual(list(target.skills), ["agokit-management"])
         self.assertLess(len(target.prompt("hello")), 2500)
         self.assertNotIn("outline.json", target.prompt("hello"))
-        for native in (None, "codex", "kiro"):
+        for native in (None, "codex", "kiro", "agy", "claude"):
             with self.subTest(native=native), patch("agokit.harness.kind", return_value=native):
                 key = self.run_cli("setup")["candidate"]
                 deployed = self.run_cli(
@@ -41,7 +41,7 @@ class NativeTest(OrganizationCase):
                 )
                 dest = Path(deployed["path"])
                 if native:
-                    dest = dest / ".agents"
+                    dest = dest / (".claude" if native == "claude" else ".agents")
                 for topic in guide_sources():
                     name = GUIDE_DIR + topic + ".md"
                     self.assertEqual((dest / name).read_bytes(), Path(name).read_bytes())

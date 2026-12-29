@@ -2,6 +2,8 @@
 
 ## コア変更時の隔離試験
 
+CI は [5種のローカル模擬試験](../test_acp_profiles.py)を通常の unittest で実行する。以下の実機用スクリプトはCI対象外。新規3種は `--target agy`、`--target muse`、`--target claude`。WindowsからWSLを選ぶ場合は `--wsl-exe /絶対パス/実行ファイル` と `--distro 配布名` を指定する。Claude は claude-agent-acp を指定。Muse の実機試験は隔離先を信頼するため、親ディレクトリの設定も確認する。
+
 `python tests/live/harness.py --target kas --case all` で依頼数だけを確認する。課金承認後に限り `--run` を追加。普段の設立やCIでは実行しない。
 
 - KAS は `--distro ubuntu_of_kiro1 --kiro /絶対パス/kiro-cli`、Windows は `--target codex`。必要なら `--adapter C:\\…\\codex-acp\\dist\\index.js` で Node の入口を指定。モデル変更時は `--model ID`。

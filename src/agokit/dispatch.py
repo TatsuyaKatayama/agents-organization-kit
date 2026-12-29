@@ -162,7 +162,7 @@ async def _turn(client, deployment, cwd, task, connected):
         if client.restore_id:
             caps = info.agent_capabilities
             args = {"cwd": agent_cwd, "session_id": client.restore_id, "mcp_servers": []}
-            if native in ("codex", "kiro"):
+            if native:
                 args["additional_directories"] = [project]
             # Replay notifications from load_session must not become the answer.
             if caps.session_capabilities and caps.session_capabilities.resume is not None:
