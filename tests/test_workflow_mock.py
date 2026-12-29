@@ -149,6 +149,20 @@ class PartTests(unittest.IsolatedAsyncioTestCase):
                     if name == "user_workflow":
                         self.assertEqual(ctx.children, {"child"})
 
+    async def test_deliverables(self):
+        for mode in ("pass", "revise"):
+            ctx = Fixture(TEAM, mode)
+            files = ["out/資料.md", "out/検討 結果.txt"]
+            replies = [
+                await ctx.instruct("a", "go", deliverables=files),
+                await ctx.consult("expert", "ask", deliverables=files),
+                (await ctx.meeting("lead", ["a"], "topic", deliverables=files))["minutes"],
+                (await ctx.audit("a", "b", "text", ["ok"], deliverables=files))["review"],
+            ]
+            for report in replies:
+                self.assertEqual(report["reported_paths"], files if mode == "pass" else [])
+                self.assertEqual(report["unreported_paths"], [] if mode == "pass" else files)
+
     async def test_simple(self):
         ctx = Fixture(TEAM, "revise")
         self.assertEqual((await ctx.consult("expert", "ask"))["work_result"], "completed")

@@ -5,6 +5,7 @@ description: agokit の標準手順を探し、組織固有の Python 手順を�
 
 1. `agokit team show チーム` で役割・相談先・委任先を確認。`agokit workflow parts 監査` などで検索し、選んだものだけ `--detail review` で読む。
 2. `agokit workflow create design --team dev --step instruction:author --step review:auditor:要求一致` で草案を生成。既存手順は `--step @手順名`。会議は `--step meeting:chair:recorder:a,b`。
+   ファイルを求める指示・相談・会議・監査は deliverables に案件相対パスを指定。返却パスは申告。実在と内容を別に確認する。
 3. 差し戻し・回数・相談先を Python で決める。再開時も順序と入力を同じにする。ログ・再送制御を重ねない。直接のファイル変更は自動復旧対象外。決裁の要否は組織設定を確認。
 4. 新規・変更時は `agokit workflow mock design --team dev --draft` で構文・依存・役割・経路を一度に確認。実行元が秘書以外なら --by 役割。cases の全合格・差戻し・再審査を見て終端、未通過行、未実行の子と上書きを確認。対象外は隔離試験へ。
 5. 必要なら --scenario case.json を追加。例は {"outcomes":{"5:audit:auditor":["revise","pass"]},"expect":{"counts":{"5:audit:auditor":2},"terminal":"提出"}}。工程名は key または cases の step。matched が null なら期待未判定。対象版と不足だけ共有する。

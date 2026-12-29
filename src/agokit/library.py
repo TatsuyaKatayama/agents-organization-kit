@@ -6,7 +6,7 @@ import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from . import conversation, dialogue
@@ -527,10 +527,59 @@ async def handoff(ctx):
     return {**checked, "instruction": active[0], "delivery": delivery}
 
 
+def submission(data):
+    """Validate the requested list before any participant is contacted."""
+    if "deliverables" not in data:
+        return {}
+    paths = members(data, "deliverables")
+    for name in paths:
+        path = PurePosixPath(name)
+        require(
+            path.parts
+            and not path.is_absolute()
+            and ".." not in path.parts
+            and str(path) == name == name.strip()
+            and ":" not in name
+            and "\\" not in name
+            and all(c.isprintable() or c == "　" for c in name),
+            "提出物には案件内の正規の相対パスを指定してください",
+        )
+    return {"deliverables": paths}
+
+
+def submitted(data, reply, key="response"):
+    """Match declarations only. Never open an agent-supplied path."""
+    expected = data.get("deliverables")
+    if not expected:
+        return reply
+    if key == "reported_paths":
+        paths = reply.get(key)
+        names = {p for p in paths if isinstance(p, str)} if isinstance(paths, list) else set()
+    else:
+        body = reply.get(key)
+        names = (
+            {line[3:].strip() for line in body.splitlines() if line.startswith(("提出:", "提出："))}
+            if isinstance(body, str)
+            else set()
+        )
+    return {
+        **reply,
+        "reported_paths": [p for p in expected if p in names],
+        "unreported_paths": [p for p in expected if p not in names],
+    }
+
+
 async def consult(ctx):
     return {
-        "answer": await ctx.effect(
-            "ask", "consult", role=field(ctx.data, "role"), question=field(ctx.data, "question")
+        "answer": submitted(
+            ctx.data,
+            await ctx.effect(
+                "ask",
+                "consult",
+                role=field(ctx.data, "role"),
+                question=field(ctx.data, "question"),
+                **submission(ctx.data),
+            ),
         )
     }
 
@@ -538,11 +587,17 @@ async def consult(ctx):
 async def gated_meeting(ctx):
     """Two rounds for every member, then chair, recorder, organizer and optional approval."""
     d = ctx.data
+    files = submission(d)
     opened = await ctx.effect("open", "meeting_gate", data=d)
 
     async def act(step, role):
         return await ctx.effect(
-            step + ":" + role, "meeting_turn", gate=opened, stage=step, role=role
+            step + ":" + role,
+            "meeting_turn",
+            gate=opened,
+            stage=step,
+            role=role,
+            **(files if step == "minutes" else {}),
         )
 
     for stage in ("opinions", "proposals"):
@@ -557,7 +612,7 @@ async def gated_meeting(ctx):
     record = await ctx.effect("finish", "meeting_finish", gate=opened)
     result = {
         "record": record,
-        "minutes": {"ref": digest(record), "text": record["minutes"]},
+        "minutes": submitted(d, {"ref": digest(record), "text": record["minutes"]}, "text"),
         "branch": "report",
     }
     if record["choice"] != "report":
@@ -583,6 +638,7 @@ async def meeting(ctx):
     d = ctx.data
     if "meeting_gate" in ctx.library.operations:
         return await gated_meeting(ctx)
+    files = submission(d)
     people = members(d, "members")
     chair = field(d, "chair")
     topic = field(d, "topic")
@@ -615,15 +671,19 @@ async def meeting(ctx):
         "proposals": proposals,
         "summary": summary,
     }
-    minutes = await ctx.effect("minutes", "minutes", record=record, organizer=field(d, "organizer"))
+    minutes = await ctx.effect(
+        "minutes", "minutes", record=record, organizer=field(d, "organizer"), **files
+    )
     field(minutes, "ref")
-    return {"minutes": minutes, "record": record, "branch": "report"}
+    return {"minutes": submitted(d, minutes, "text"), "record": record, "branch": "report"}
 
 
 async def instruction(ctx):
     d = ctx.data
     recipient = field(d, "recipient")
-    issued = await ctx.effect("issue", "issue", recipient=recipient, instruction=d["instruction"])
+    issued = await ctx.effect(
+        "issue", "issue", recipient=recipient, instruction=d["instruction"], **submission(d)
+    )
     ref = field(issued, "ref")
     report = issued.get("report") or await ctx.read(
         "report_status", recipient=recipient, instruction=ref
@@ -631,6 +691,7 @@ async def instruction(ctx):
     require(report.get("instruction") == ref and report.get("actor") == recipient, "報告未着")
     ctx.check("report", report, recipient)
     field(report, "ref")
+    report = submitted(d, report)
     return {"instruction": issued, "report": report}
 
 
@@ -655,7 +716,7 @@ async def review(ctx):
     params = {"role": reviewer, "artifact": d["artifact"], "conditions": conditions}
     if "previous" in d:
         params.update(previous=d["previous"], diff=d["diff"], impact=d["impact"])
-    answer = await ctx.effect("review", "review", **params)
+    answer = await ctx.effect("review", "review", **params, **submission(d))
     checks = answer.get("checks", {})
     if (
         not isinstance(checks, dict)
@@ -668,7 +729,7 @@ async def review(ctx):
         require(old <= set(answer.get("disposition", {})), "前回指摘の回答不足")
     return {
         "branch": "pass" if all(v == "pass" for v in checks.values()) else "revise",
-        "review": answer,
+        "review": submitted(d, answer, "reported_paths"),
     }
 
 

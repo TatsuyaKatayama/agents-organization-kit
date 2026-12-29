@@ -89,6 +89,15 @@ def parts(org, query="", detail=None):
                 "example": "await " + example,
                 "returns": fields,
                 "types": TYPES[detail],
+                "optional": "deliverables: list[str]（案件相対パス）",
+                "submission": "指定時は "
+                + {
+                    "consult": "回答",
+                    "instruction": "報告",
+                    "review": "review",
+                    "meeting": "minutes",
+                }[detail]
+                + " に reported_paths / unreported_paths。実在は未確認",
                 "failure": "未完了は保留または例外。権限拒否時は再送しない",
             }
         return {

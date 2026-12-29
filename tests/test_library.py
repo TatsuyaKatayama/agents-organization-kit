@@ -310,6 +310,16 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.lib().run("i", "improve", d))["state"], "completed")
         self.assertEqual(self.count("change"), 1)
 
+    async def test_submitted_paths(self):
+        self.ops["consult"] = lambda p: {"response": "提出: result.md\n提出: ../other.md"}
+        r = await self.lib().run("paths", "consult", {**C, "deliverables": ["result.md", "b.md"]})
+        self.assertEqual(r["answer"]["reported_paths"], ["result.md"])
+        self.assertEqual(r["answer"]["unreported_paths"], ["b.md"])
+        for i, files in enumerate([["../bad"], ["/tmp/a"], ["C:/a"], ["a", "a"], ["a\nb"]]):
+            result = await self.lib().run("bad" + str(i), "meeting", {**M, "deliverables": files})
+            self.assertEqual(result["state"], "held")
+        self.assertEqual(len(self.calls), 1)
+
     async def test_report(self):
         self.ops.update(
             issue=lambda p: {"ref": "i"},

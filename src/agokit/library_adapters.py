@@ -17,6 +17,16 @@ RESUME_PROMPT = (
 )
 
 
+def submission_hint(op, params):
+    files = params.get("deliverables")
+    if not files:
+        return ""
+    if op == "review":
+        return " 提出済みの案件相対パスだけを同じJSONの reported_paths 配列に記載。"
+    targets = json.dumps(files, ensure_ascii=False)
+    return f"\n提出先（案件相対）: {targets}\n提出済みのものだけ、回答に1件1行で「提出: 相対パス」と記載。"
+
+
 def for_context(context, *, authorize, operations, check, transport=None, inputs=None):
     """All built-in ACP leaves use the same journal and dispatch path."""
 
@@ -37,10 +47,12 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                     "chair": '議長判断。JSON {"conclusion":"結論","reason":"理由"} のみ',
                     "minutes": "議事録を作成してください",
                 }[op]
-                prompt = hint + "\n" + json.dumps(p, ensure_ascii=False)
+                payload = {k: v for k, v in p.items() if k != "deliverables" or op == "review"}
+                prompt = hint + "\n" + json.dumps(payload, ensure_ascii=False)
             if not isinstance(prompt, str):
                 prompt = json.dumps(prompt, ensure_ascii=False)
             try:
+                prompt += submission_hint(op, p)
                 reply = await context._ask(
                     role,
                     (RESUME_PROMPT if interrupted else "") + prompt,
