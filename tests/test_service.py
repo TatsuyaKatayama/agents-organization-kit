@@ -212,6 +212,25 @@ async def run(ctx, task):
         finally:
             self.run_cli("stop", "--wait", "4")
 
+    def test_idle_reload(self):
+        self.run_cli("setup", "--apply", self.run_cli("setup")["candidate"])
+        first = self.run_cli("start")
+        try:
+            Path("workflows/updated.py").write_text("async def run(ctx, task): return task")
+            key = self.run_cli("setup")["candidate"]
+            applied = self.run_cli("setup", "--apply", key)
+            self.assertEqual(first["generation"], applied["generation"])
+            self.assertNotEqual(first["config"], applied["config"])
+            self.run_cli("service", "submit", str(self.file))
+            self.wait("calc", "waiting")
+            self.assertEqual(first["service"]["pid"], self.run_cli("status")["service"]["pid"])
+            Path("workflows/updated.py").write_text("async def run(ctx, task): return 2")
+            key = self.run_cli("setup")["candidate"]
+            self.assertIn("終了", self.run_cli("setup", "--apply", key, error=True))
+            self.assertEqual(applied["config"], self.run_cli("status")["config"])
+        finally:
+            self.run_cli("stop", "--wait", "10")
+
     def test_live(self):
         self.enable()
         one = self.run_cli("start")

@@ -21,6 +21,21 @@ from .run_store import encode
 from .service_queue import Queue, installed
 
 LOCK = "service-coordinator"
+RELOAD = object()
+RELOAD_TOKEN = "reload1-"
+
+
+def can_reload(db, generation):
+    if status(db, generation)["state"] != "ready":
+        return False
+    worker = db.execute("SELECT token FROM service_worker").fetchone()
+    return (
+        worker["token"].startswith(RELOAD_TOKEN)
+        and not db.execute(
+            "SELECT 1 FROM service_runs WHERE state IN ('queued','running','waiting')"
+        ).fetchone()
+        and not db.execute("SELECT 1 FROM service_schedules WHERE state='active'").fetchone()
+    )
 
 
 def alive(org):
@@ -137,6 +152,8 @@ def iteration(org, generation, token, first, capacity):
         row = q.ops.row()
         if row["generation"] != generation or row["state"] != "open":
             return None
+        if row["config"] != org.root.name:
+            return RELOAD
         if first:
             q.ops.require_open(generation)
             recover_runs(q)
@@ -210,7 +227,7 @@ def supervised(org, generation, key):
 
 
 def serve(org, generation):
-    token = uuid4().hex
+    token = RELOAD_TOKEN + uuid4().hex
     with claim_file(org, LOCK):
         first = True
         with ThreadPoolExecutor(max_workers=4) as pool:
@@ -225,6 +242,9 @@ def serve(org, generation):
                                 if q.get(key)["state"] == "running":
                                     q.move(key, "unknown", {"reason": "worker failed"})
                 keys = iteration(org, generation, token, first, 4 - len(active))
+                if keys is RELOAD:
+                    org = Organization.load(org.base)
+                    continue
                 if keys is None:
                     break
                 first = False

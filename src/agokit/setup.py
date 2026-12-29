@@ -106,7 +106,16 @@ def _evidence(ledger, key, name, info):
 def _check_idle(ledger, plan):
     row = OperationService(ledger).row()
     if row and row["state"] != "closed":
-        raise OnHold("適用前に agokit stop で受付を終了してください。")
+        from .service_worker import can_reload
+
+        changes = json.loads(plan["report"])["changes"]
+        if not (
+            row["state"] == "open"
+            and changes
+            and all(p.startswith(("workflows/", "skills/")) for p in changes)
+            and can_reload(ledger.db, row["generation"])
+        ):
+            raise OnHold("適用前に agokit stop で受付を終了してください。")
     if (row["revision"] if row else 0) != plan["base_revision"]:
         raise OnHold("受付状態が変わりました。setup で候補を再取得してください。")
     for table, condition in (
@@ -422,6 +431,7 @@ class SetupService:
                     old["generation"] if old else 0,
                     "user",
                     test["id"],
+                    retain=test["plan"] != key,
                 )
                 ledger.db.execute(
                     "INSERT INTO managed_targets VALUES (?,?,?,?)",
@@ -438,7 +448,7 @@ class SetupService:
                             test["at"],
                         ),
                     )
-            ops.configure(plan["config"])
+            ops.configure(plan["config"], reload_idle=True)
             if owner:
                 ledger.db.execute("DELETE FROM construction WHERE owner=?", (owner,))
             ledger.db.execute(

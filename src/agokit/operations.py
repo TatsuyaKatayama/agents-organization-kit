@@ -29,14 +29,16 @@ class OperationService:
             return None
         return self.db.execute("SELECT * FROM operation_state WHERE id=1").fetchone()
 
-    def configure(self, config):
+    def configure(self, config, *, reload_idle=False):
         row = self.row()
         if not row:
             self.db.execute(
                 "INSERT INTO operation_state VALUES (1,?,0,1,'closed',?,'user',?)",
                 (self.ledger.org.name, config, now()),
             )
-        elif row["state"] != "closed" or row["organization"] != self.ledger.org.name:
+        elif (row["state"] != "closed" and not (reload_idle and row["state"] == "open")) or row[
+            "organization"
+        ] != self.ledger.org.name:
             raise OnHold("構成変更の前に同じ組織の受付を終了してください。")
         else:
             self.db.execute(

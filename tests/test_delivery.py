@@ -71,10 +71,34 @@ class DeliveryTest(OrganizationCase):
         self.assertIn("配布先", self.run_cli(*ask, error=True))
         self.assertFalse(self.run_cli("deployment", "standby", self.name, exit_code=1)["ok"])
 
+    def test_only_affected_deployment(self):
+        Path("agents/other.md").write_text("---\nid: other\nskills: []\n---\nOther")
+        Path("deployments/second.yaml").write_text(
+            self.definition.read_text().replace("agent: checker", "agent: other")
+        )
+        key = self.run_cli("setup")["candidate"]
+        for name in (self.name, "second"):
+            self.run_cli("deployment", "distribute", name, "--candidate", key, "--apply")
+            self.run_cli("deployment", "test", name, "--candidate", key, "--connect")
+        self.run_cli("setup", "--apply", key)
+        Path("skills/base/SKILL.md").write_text("---\nname: base\n---\nRevised")
+        plan = self.run_cli("setup")
+        self.assertIn(self.name, str(plan["next_actions"]))
+        self.assertNotIn("second", str(plan["next_actions"]))
+        self.assertTrue(plan["deployments"]["second"]["reuse_delivery"])
+        with connect(Organization.load(self.root)) as ledger:
+            ledger.db.execute(
+                "UPDATE setup_tests SET at='2020-01-01T00:00:00+00:00' WHERE deployment='second'"
+            )
+        expired = self.run_cli("setup")
+        self.assertIn("deployment test second", str(expired["next_actions"]))
+        self.assertNotIn("distribute second", str(expired["next_actions"]))
+
     def test_incremental(self):
         original = self.run_cli(*self.distribute, "--apply")["path"]
         self.run_cli(*self.test_cmd)
         self.run_cli(*self.apply)
+        generation = self.run_cli("status")["machines"][self.name]["generation"]
         Path("workflows/simple.py").write_text("async def run(ctx, task): return task")
         with patch("agokit.setup.probes.probe", side_effect=AssertionError):
             plan = self.run_cli("setup")
@@ -82,6 +106,9 @@ class DeliveryTest(OrganizationCase):
             self.assertEqual(plan["next_actions"], [f"agokit setup --apply {key}"])
             self.run_cli("setup", "--apply", key)
             self.assertEqual(self.run_cli("status")["machines"][self.name]["path"], original)
+            self.assertEqual(
+                self.run_cli("status")["machines"][self.name]["generation"], generation
+            )
             Path("skills/base/SKILL.md").write_text("---\nname: base\n---\nRevised")
             plan = self.run_cli("setup")
             key = plan["candidate"]

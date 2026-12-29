@@ -57,7 +57,9 @@ class DeploymentManager:
             hosts.inspect(target.remote)
         return self._activate_checked(target, revision, expected, actor, evidence, restore=restore)
 
-    def _activate_checked(self, target, revision, expected, actor, evidence, *, restore=None):
+    def _activate_checked(
+        self, target, revision, expected, actor, evidence, *, restore=None, retain=False
+    ):
         name = target.name
         last = self.latest(name)
         if (
@@ -85,6 +87,8 @@ class DeploymentManager:
             "restore" if restore is not None else "activate",
             (name, expected, revision),
         )
+        if retain and last and last["revision"] == revision:
+            return expected
         self.db.execute(
             "INSERT INTO deployment_history VALUES (?,?,?,?,?,?)",
             (name, expected + 1, revision, actor, evidence, now()),
