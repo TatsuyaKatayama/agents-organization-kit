@@ -4,11 +4,12 @@ import json
 
 from . import directory, dispatch, workflow_gate
 from .designs import ProjectRoute
+from .execution import OnHold
 from .ledger import connect, read_only
 from .library import field, require
-from .library_adapters import budget_operations, submission_hint
+from .library_adapters import budget_operations, collect_turn, evidence, submission_hint
 from .procedures import CUSTOM
-from .run_store import encode
+from .run_store import digest, encode
 from .workflows import run_workflow
 
 
@@ -30,7 +31,9 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
             if selected:
                 selected.resolve(db, who, team.members[who])
 
-    async def request(who, operation, params, key, format_hint="回答本文のみ", *, prompt_data=None):
+    async def request(
+        who, operation, params, key, format_hint="回答本文のみ", *, prompt_data=None, files=None
+    ):
         require(
             who in subject["targets"] and who in subject["routes"].get(operation, ()), "revoked"
         )
@@ -41,7 +44,9 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         if operation in ("issue", "consult", "review"):
             format_hint += submission_hint(operation, params)
             if "inputs" in params or "outputs" in params:
-                prompt_data = {k: v for k, v in params.items() if k not in ("inputs", "outputs")}
+                prompt_data = {
+                    k: v for k, v in params.items() if k not in ("inputs", "outputs", "resubmit")
+                }
         prompt = encode(
             {
                 "operation": operation,
@@ -49,13 +54,16 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
                 "response": format_hint,
             }
         )
-        try:
+
+        async def send(text, source=None):
+            check(operation, {"recipient": who, "params": params})
             reply = await dispatch.ask(
                 org,
                 team.members[who],
                 project,
-                prompt,
-                command_id=key,
+                text,
+                **({"source": source} if source is not None else {}),
+                command_id=key if source is None else digest([key, "submit"]),
                 contacts=directory.participants(
                     org, team, role, who, "meeting" if name == "meeting" else operation, data
                 ),
@@ -89,9 +97,27 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
                     db.update_job(reply["job"], sid, "completed", note="回答受領。正式決裁は別工程")
                     db.close_session(sid)
             check(operation, {"recipient": who, "params": params})
+            return reply
+
+        try:
+            targets = (
+                files
+                if files is not None
+                else params
+                if operation in ("issue", "consult", "review")
+                else {}
+            )
+            reply = await collect_turn(org, team.members[who], project, targets, prompt, send)
+        except OnHold:
+            raise
         except Exception as exc:
             raise RuntimeError("担当への送信結果を照合してください") from exc
-        return {"job": reply["job"], "response": reply["response"].strip(), "state": "completed"}
+        return {
+            "job": reply["job"],
+            "response": reply["response"].strip(),
+            "state": "completed",
+            **evidence(reply),
+        }
 
     async def gate_run(contract, text, resume=None):
         check(contract["kind"], contract)
@@ -179,7 +205,7 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
         if stage == "select":
             data["options"] = view["options"]
         hint += submission_hint(stage, p)
-        reply = await request(who, stage, view, key, hint, prompt_data=data)
+        reply = await request(who, stage, view, key, hint, prompt_data=data, files=p)
         body = reply["response"]
         choice = body if stage == "select" else ""
         try:
@@ -258,7 +284,9 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
             key,
             'JSON {"checks":{"各条件":"pass/fail/unknown"},"disposition":{"前回指摘":"処置"}}',
         )
-        return json.loads(reply["response"])
+        parsed = json.loads(reply["response"])
+        parsed.pop("collection", None)
+        return {**parsed, **evidence(reply)}
 
     required = set(CUSTOM.get(name, ()))
     if name == "funded":

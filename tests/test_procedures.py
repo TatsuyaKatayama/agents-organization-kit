@@ -92,6 +92,7 @@ def bindings(org, project):
             if "提出:" in data["response"]:
                 self.assertEqual(stage, "minutes")
                 self.assertIn("会議録.md", data["response"])
+                (org.workspace(project) / "会議録.md").write_text("minutes", encoding="utf8")
                 text += "\n提出: 会議録.md"
             if stage == "decision":
                 text = json.dumps({"choice": self.decision, "reason": "reason"})

@@ -32,6 +32,63 @@ def submission_hint(op, params):
     return hint
 
 
+async def collect_turn(org, deployment, project, params, prompt, send, *, interrupted=False):
+    """Standard WF: compare only requested outputs and request submission at most once."""
+    if not params.get("outputs"):
+        return await send(prompt)
+    from . import collection
+    from .deployment import Deployment
+
+    outputs = [{"path": v} if isinstance(v, str) else v for v in params["outputs"]]
+    target = Deployment.load(org, deployment, resolve=False)
+
+    async def inspect():
+        return await asyncio.to_thread(collection.snapshot, org, target, project, outputs)
+
+    before = await inspect()
+    if any(row["state"] in ("invalid", "unavailable") for row in before.values()):
+        raise OnHold("提出先を安全に照合できません")
+    reply = await send(prompt)
+    evidence = {"deployment": deployment}
+
+    async def refresh():
+        evidence["files"] = collection.compare(outputs, before, await inspect())
+
+    await refresh()
+    missing = [row["path"] for row in evidence["files"] if row["state"] in ("missing", "unchanged")]
+    if (
+        missing
+        and not interrupted
+        and params.get("resubmit", True)
+        and reply.get("session")
+        and reply.get("stop_reason") == "end_turn"
+        and reply.get("work_result") not in ("blocked", "waiting")
+        and not reply.get("management")
+        and not any(row["state"] in ("invalid", "unavailable") for row in evidence["files"])
+    ):
+        text = (
+            "作業は再実行せず、直前の成果物のうち次だけを提出してください。提出不能なら理由のみ回答。"
+            + json.dumps(missing, ensure_ascii=False)
+        )
+        try:
+            retry = await send(text, reply["session"])
+        except (ValueError, RuntimeError) as exc:
+            raise RuntimeError(
+                "再提出の結果を確認してください。元の業務は再実行しないでください"
+            ) from exc
+        evidence["resubmission"] = {
+            "job": retry["job"],
+            "session": retry["session"],
+            "work_result": retry.get("work_result", "unknown"),
+        }
+        await refresh()
+    return {**reply, "collection": evidence}
+
+
+def evidence(reply):
+    return {"collection": reply["collection"]} if "collection" in reply else {}
+
+
 def for_context(context, *, authorize, operations, check, transport=None, inputs=None):
     """All built-in ACP leaves use the same journal and dispatch path."""
 
@@ -52,21 +109,45 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                     "chair": '議長判断。JSON {"conclusion":"結論","reason":"理由"} のみ',
                     "minutes": "議事録を作成してください",
                 }[op]
-                payload = {k: v for k, v in p.items() if k not in ("inputs", "outputs")}
+                payload = {k: v for k, v in p.items() if k not in ("inputs", "outputs", "resubmit")}
                 prompt = hint + "\n" + json.dumps(payload, ensure_ascii=False)
             if not isinstance(prompt, str):
                 prompt = json.dumps(prompt, ensure_ascii=False)
-            try:
-                prompt += submission_hint(op, p)
-                reply = await context._ask(
+
+            async def ask(text, source=None):
+                options = dict(transport or {})
+                if source is not None:
+                    options.update(source=source, refs=())
+                return await context._ask(
                     role,
-                    (RESUME_PROMPT if interrupted else "") + prompt,
+                    text,
                     relation=relation,
                     operation=op,
                     participants=inputs,
                     check=check,
-                    **(transport or {}),
+                    **options,
                 )
+
+            try:
+                prompt += submission_hint(op, p)
+                prompt = (RESUME_PROMPT if interrupted else "") + prompt
+                if p.get("outputs"):
+                    from .coordination import allow
+
+                    allow(context._current(), relation, context.role, role)
+                    reply = await collect_turn(
+                        context.org,
+                        context.team.members[role],
+                        context.project,
+                        p,
+                        prompt,
+                        ask,
+                        interrupted=interrupted or bool((transport or {}).get("bridge")),
+                    )
+                else:
+                    reply = await ask(prompt)
+            except OnHold:
+                raise
             except ContactDenied as exc:
                 lib.dispatch_error = exc
                 raise
@@ -95,11 +176,12 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                 try:
                     value = json.loads(reply["response"])
                     if isinstance(value, dict):
-                        return value
+                        value.pop("collection", None)
+                        return {**value, **evidence(reply)}
                 except ValueError:
                     pass
                 return {"error": "format", "job": reply["job"]}
-            return {"text": reply["response"], "ref": str(reply["job"])}
+            return {"text": reply["response"], "ref": str(reply["job"]), **evidence(reply)}
 
         return send
 

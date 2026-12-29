@@ -316,7 +316,7 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
         self.ops["consult"] = lambda p: {"response": "提出: a.txt"}
         request = {**C, "inputs": ["src.md"], "outputs": [{"path": "a.txt", "target_chars": 100}]}
         reply = await self.lib().run("files", "consult", request)
-        self.assertEqual(reply["answer"]["outputs"], ["a.txt"])
+        self.assertEqual(reply["answer"]["unreported_outputs"], [])
         hint = submission_hint("consult", self.calls[0][1])
         self.assertIn("src.md", hint)
         self.assertIn("100", hint)
@@ -335,7 +335,8 @@ class LibraryTests(unittest.IsolatedAsyncioTestCase):
     async def test_submitted_paths(self):
         self.ops["consult"] = lambda p: {"response": "提出: result.md\n提出: ../other.md"}
         r = await self.lib().run("paths", "consult", {**C, "outputs": ["result.md", "b.md"]})
-        self.assertEqual(r["answer"]["outputs"], ["result.md"])
+        self.assertEqual(r["answer"]["outputs"], [])
+        self.assertEqual(r["answer"]["uncollected_outputs"], ["result.md", "b.md"])
         self.assertEqual(r["answer"]["unreported_outputs"], ["b.md"])
         for i, files in enumerate([["../bad"], ["/tmp/a"], ["C:/a"], ["a", "a"], ["a\nb"]]):
             result = await self.lib().run("bad" + str(i), "meeting", {**M, "outputs": files})
