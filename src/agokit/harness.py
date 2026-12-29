@@ -52,6 +52,14 @@ def kind(command):
     return None
 
 
+def message_phase(meta):
+    """Only interpret recognised vendor metadata, never infer a phase from prose."""
+    vendor = meta.get("jetbrains")
+    air = vendor.get("air") if isinstance(vendor, dict) else None
+    phase = air.get("phase") if isinstance(air, dict) else None
+    return phase if phase in ("commentary", "final_answer") else None
+
+
 def kiro_tools(config):
     """A missing list selects built-ins. Never widen an explicit empty list."""
     if not isinstance(config, dict) or config.keys() - {"tools"}:
