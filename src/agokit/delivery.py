@@ -81,7 +81,19 @@ def _transfer(org, target, *, apply, stage, workspace=None):
     if not target.delivery or not org.home:
         raise ValueError("delivery: true の保存済み構成が必要です。")
     verify(org.root, org.root.name)
-    key = fingerprint([org.root.name, target.name, target.summary()["revision"]])
+    revision = target.summary()["revision"]
+    key = fingerprint([org.root.name, target.name, revision])
+    if not stage:
+        # Existing installations use a key derived from the first snapshot that
+        # deployed this revision. Keep that directory across unrelated edits.
+        with read_only(org) as ledger:
+            active = ledger.db.execute(
+                """SELECT path FROM machine_checks JOIN managed_targets USING(name)
+                WHERE name=? AND revision=?""",
+                (target.name, revision),
+            ).fetchone()
+        if active:
+            key = Path(active["path"]).name
     data = {**target.delivery, "root": None, "key": key}
     if stage:
         data["stage"] = True

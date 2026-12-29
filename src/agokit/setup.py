@@ -43,23 +43,101 @@ def _latest(ledger, key, name):
     ).fetchone()
 
 
+def _connection(target):
+    """Role prose and skill bodies do not affect the connection contract."""
+    config = {**vars(target), "instructions": None}
+    if not target.delivery:
+        return fingerprint(config)
+    role_files = {
+        "AGENTS.md",
+        "CLAUDE.md",
+        f"agents/{target.agent}.md",
+        f".kiro/agents/agokit-{target.agent}.json",
+    }
+    manifest = {
+        path: None if path.endswith("/SKILL.md") or path in role_files else value
+        for path, value in target.delivery["manifest"].items()
+    }
+    return fingerprint(
+        {
+            **config,
+            "skills": list(target.skills),
+            "delivery": {**target.delivery, "manifest": manifest},
+        }
+    )
+
+
+def _reuse(ledger, previous, target):
+    if not previous:
+        return {}
+    row = ledger.db.execute(
+        """SELECT m.revision,m.test_id,t.at,t.state,c.error FROM managed_targets m
+        JOIN setup_tests t ON t.id=m.test_id AND t.deployment=m.name
+        LEFT JOIN machine_checks c ON c.name=m.name
+        WHERE m.name=? AND m.config=?""",
+        (target.name, previous.root.name),
+    ).fetchone()
+    if not row or row["error"] or row["state"] != "passed":
+        return {}
+    try:
+        old = Deployment.load(previous, target.name, resolve=False)
+        if _connection(old) != _connection(target):
+            return {}
+    except (OSError, ValueError):
+        return {}
+    result = {"base_revision": row["revision"]}
+    if target.delivery and old.delivery == target.delivery:
+        result["reuse_delivery"] = True
+    if delivery.fresh(row["at"]):
+        result["reuse_test"] = row["test_id"]
+    return result
+
+
+def _evidence(ledger, key, name, info):
+    current = _latest(ledger, key, name)
+    if current is not None or not info.get("reuse_test"):
+        return current
+    if (
+        info["delivery"]
+        and not info.get("reuse_delivery")
+        and not delivery.delivered(ledger, key, name)
+    ):
+        return None
+    return ledger.db.execute(
+        """SELECT t.* FROM setup_tests t JOIN managed_targets m ON m.test_id=t.id
+        WHERE t.id=? AND m.name=? AND m.revision=? AND t.state='passed'""",
+        (info["reuse_test"], name, info["base_revision"]),
+    ).fetchone()
+
+
 def _check_idle(ledger, plan):
     row = OperationService(ledger).row()
     if row and row["state"] != "closed":
-        raise OnHold("適用前に agokit stop で受付を終了してください。")
+        from .service_worker import can_reload
+
+        changes = json.loads(plan["report"])["changes"]
+
+        def reloadable(path):
+            if path.startswith("agents/"):
+                # A role edit can be reloaded, adding/removing a role requires a closed intake.
+                return all(
+                    (ledger.org.base / ".agokit" / "versions" / version / path).is_file()
+                    for version in (row["config"], plan["config"])
+                )
+            return path.startswith(("workflows/", "skills/"))
+
+        if not (
+            row["state"] == "open"
+            and changes
+            and all(reloadable(p) for p in changes)
+            and can_reload(ledger.db, row["generation"])
+        ):
+            raise OnHold("適用前に agokit stop で受付を終了してください。")
     if (row["revision"] if row else 0) != plan["base_revision"]:
         raise OnHold("受付状態が変わりました。setup で候補を再取得してください。")
-    for table, condition in (
-        ("operation_calls", "state IN ('reserved','sending','unknown')"),
-        ("setup_tests", "state IN ('reserved','sending','unknown')"),
-        ("jobs", "state IN ('running','unknown')"),
-        ("acp_runs", "stop_reason IS NULL"),
-        ("invocations", "state='unknown'"),
-        ("approval_uses", "state='unknown'"),
-        ("external_work", "state NOT IN ('finished','stopped')"),
-    ):
-        if ledger.db.execute(f"SELECT 1 FROM {table} WHERE {condition} LIMIT 1").fetchone():
-            raise OnHold("実行中または未照合の処理があります。")
+    from .operations import check_idle_work
+
+    check_idle_work(ledger)
 
 
 class SetupService:
@@ -71,8 +149,10 @@ class SetupService:
         digest = candidate.root.name
         targets = {}
         native = {}
+        definitions = {}
         for path in sorted((candidate.root / "deployments").glob("*.yaml")):
             target = Deployment.load(candidate, path.stem, resolve=False)
+            definitions[path.stem] = target
             if target.native:
                 native[target.name] = fingerprint(target.delivery)
             targets[target.name] = {
@@ -91,12 +171,18 @@ class SetupService:
             row = OperationService(ledger).row()
             if row and row["organization"] != candidate.name:
                 raise ValueError("管理中の組織名を変更できません。")
-            previous = hashes(files(load_version(self.org.base, row["config"]).root)) if row else {}
+            active = load_version(self.org.base, row["config"]) if row else None
+            previous = hashes(files(active.root)) if active else {}
+            for name, target in definitions.items():
+                targets[name].update(_reuse(ledger, active, target))
             revision = row["revision"] if row else 0
             # Never reuse pre-native setup receipts for a different rendered bundle.
             identity = [candidate.name, digest, revision]
             if native:
                 identity.append(native)
+            reuse = {n: t for n, t in targets.items() if "base_revision" in t}
+            if reuse:
+                identity.append(reuse)
             key = fingerprint(identity)
             diff = sorted(
                 k for k in previous.keys() | manifest.keys() if previous.get(k) != manifest.get(k)
@@ -115,7 +201,7 @@ class SetupService:
                 (key, digest, revision, canonical(info), now()),
             )
             for name, target in targets.items():
-                test = _latest(ledger, key, name)
+                test = _evidence(ledger, key, name, target)
                 target["test"] = test["state"] if test else "untested"
                 if test:
                     target["test_id"] = test["id"]
@@ -124,7 +210,11 @@ class SetupService:
             for name, t in targets.items():
                 if t["test"] == "passed":
                     continue
-                pending = t["delivery"] and not delivery.delivered(ledger, key, name)
+                pending = (
+                    t["delivery"]
+                    and not t.get("reuse_delivery")
+                    and not delivery.delivered(ledger, key, name)
+                )
                 info["next_actions"].extend(_test_actions(name, key, pending))
             if not info["next_actions"]:
                 info["next_actions"].append(f"agokit setup --apply {key}")
@@ -152,7 +242,11 @@ class SetupService:
                 raise ValueError("試験 ID が必要です。")
             org = load_version(self.org.base, plan["config"])
             target = Deployment.load(org, name)
-            if target.delivery and not delivery.delivered(ledger, key, name):
+            if (
+                target.delivery
+                and not json.loads(plan["report"])["deployments"][name].get("reuse_delivery")
+                and not delivery.delivered(ledger, key, name)
+            ):
                 preview, apply = _test_actions(name, key, True)
                 raise OnHold(
                     f"この候補・配置の配布成功記録がありません。{preview} で一覧を確認し、"
@@ -280,7 +374,15 @@ class SetupService:
             check_construction(ledger, owner)
             org = load_version(self.org.base, plan["config"])
             report = json.loads(plan["report"])
-            tests = {name: _latest(ledger, key, name) for name in report["deployments"]}
+            tests = {
+                name: _evidence(ledger, key, name, info)
+                for name, info in report["deployments"].items()
+            }
+            active = (
+                load_version(self.org.base, OperationService(ledger).row()["config"])
+                if any(t and t["plan"] != key for t in tests.values())
+                else None
+            )
         prepared = {}
         paths = {}
         for name, test in tests.items():
@@ -289,8 +391,16 @@ class SetupService:
                     raise OnHold("配布対象の全配置を試験してください。")
                 continue
             target = Deployment.load(org, name)
+            expected = test["revision"]
+            if test["plan"] != key:
+                old = Deployment.load(active, name)
+                if old.summary()["revision"] != report["deployments"][name][
+                    "base_revision"
+                ] or _connection(old) != _connection(target):
+                    raise OnHold("接続条件が変わりました。再試験してください。")
+                expected = target.summary()["revision"]
             if (
-                test["revision"] != target.summary()["revision"]
+                expected != target.summary()["revision"]
                 or probes.executable_hash(target) != test["binary"]
             ):
                 raise OnHold("試験後に実行環境が変わりました。再試験してください。")
@@ -312,26 +422,29 @@ class SetupService:
                     else Access.DENY
                 ),
             )
+            for name, test in tests.items():
+                if test != _evidence(ledger, key, name, report["deployments"][name]):
+                    raise OnHold("試験結果が変更されました。")
             ledger.db.execute("DELETE FROM managed_targets")
             ledger.db.execute("DELETE FROM machine_checks")
             for name, test in tests.items():
-                if test != _latest(ledger, key, name):
-                    raise OnHold("試験結果が変更されました。")
                 if name not in prepared:
                     continue
                 if not delivery.fresh(test["at"]):
                     raise OnHold("配置試験から24時間を過ぎています。")
                 old = manager.latest(name)
+                revision = prepared[name].summary()["revision"]
                 manager._activate_checked(
                     prepared[name],
-                    test["revision"],
+                    revision,
                     old["generation"] if old else 0,
                     "user",
                     test["id"],
+                    retain=test["plan"] != key,
                 )
                 ledger.db.execute(
                     "INSERT INTO managed_targets VALUES (?,?,?,?)",
-                    (name, plan["config"], test["revision"], test["id"]),
+                    (name, plan["config"], revision, test["id"]),
                 )
                 if name in paths:
                     ledger.db.execute(
@@ -344,7 +457,7 @@ class SetupService:
                             test["at"],
                         ),
                     )
-            ops.configure(plan["config"])
+            ops.configure(plan["config"], reload_idle=True)
             if owner:
                 ledger.db.execute("DELETE FROM construction WHERE owner=?", (owner,))
             ledger.db.execute(
@@ -367,6 +480,8 @@ def prepare(directory, apply):
 
 
 def register(commands, targets):
+    update = commands.add_parser("update", help="適用済み組織の差分配布・接続確認・適用")
+    update.set_defaults(action="update")
     cmd = commands.add_parser("setup", help="組織の初期化と構成候補の作成")
     cmd.add_argument("directory", type=Path, nargs="?", default=Path("."))
     cmd.add_argument("--apply", metavar="ID")

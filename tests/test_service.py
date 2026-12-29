@@ -76,6 +76,34 @@ class ServiceTests(OrganizationCase):
             time.sleep(0.15)
         self.fail(str(r))
 
+    def test_force_restart(self):
+        from examples.add_echo import add_echo
+
+        add_echo(self.root)
+        Path("workflows/slow.py").write_text(
+            "import time\nasync def run(ctx, task):\n"
+            "    (ctx.workspace / 'started').write_text('started')\n"
+            "    time.sleep(60)\n"
+            "    return 'done'\n"
+        )
+        self.run_cli("setup", "--apply", self.run_cli("setup")["candidate"])
+        first = self.run_cli("start")
+        self.file.write_text(
+            json.dumps(
+                dict(self.spec, procedure="workflow/slow", inputs={"team": "demo", "task": "test"})
+            )
+        )
+        self.run_cli("service", "submit", str(self.file))
+        deadline = time.monotonic() + 12
+        while not (self.dir / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue((self.dir / "started").exists(), self.run_cli("service", "show", "calc"))
+        self.run_cli("restart", error=True)
+        result = self.run_cli("restart", "--force", "--generation", "1")
+        self.assertEqual(result["service"]["state"], "ready")
+        self.assertNotEqual(result["service"]["pid"], first["service"]["pid"])
+        self.assertEqual(self.run_cli("service", "show", "calc")["state"], "unknown")
+
     def test_interrupt_python(self):
         from examples.add_echo import add_echo
 
@@ -211,6 +239,25 @@ async def run(ctx, task):
             self.assertEqual(len(self.run_cli("budget", "show")["pending"]), 1)
         finally:
             self.run_cli("stop", "--wait", "4")
+
+    def test_idle_reload(self):
+        self.run_cli("setup", "--apply", self.run_cli("setup")["candidate"])
+        first = self.run_cli("start")
+        try:
+            Path("workflows/updated.py").write_text("async def run(ctx, task): return task")
+            key = self.run_cli("setup")["candidate"]
+            applied = self.run_cli("setup", "--apply", key)
+            self.assertEqual(first["generation"], applied["generation"])
+            self.assertNotEqual(first["config"], applied["config"])
+            self.run_cli("service", "submit", str(self.file))
+            self.wait("calc", "waiting")
+            self.assertEqual(first["service"]["pid"], self.run_cli("status")["service"]["pid"])
+            Path("workflows/updated.py").write_text("async def run(ctx, task): return 2")
+            key = self.run_cli("setup")["candidate"]
+            self.assertIn("終了", self.run_cli("setup", "--apply", key, error=True))
+            self.assertEqual(applied["config"], self.run_cli("status")["config"])
+        finally:
+            self.run_cli("stop", "--wait", "10")
 
     def test_live(self):
         self.enable()

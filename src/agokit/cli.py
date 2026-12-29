@@ -277,6 +277,10 @@ def run(args):
 
         return unpack(args["archive"].read_bytes())[0]
     org = Organization.load(Path.cwd())
+    if action == "update":
+        from .update import update
+
+        return update(org, **args)
     if action == "reconcile_call":
         from .intake import reconcile
 
@@ -287,7 +291,7 @@ def run(args):
         return SetupService(org).test(
             args["candidate"], args["deployment"], args["mode"], args["test_id"]
         )
-    if action in ("start", "stop"):
+    if action in ("start", "stop", "restart"):
         from .operations import control
 
         return control(org, action, **args)
