@@ -1,7 +1,7 @@
 ## 業務の開始と終了
 
 `agokit --json status` で組織を確認する。受付世代 `generation` がない組織では従来の単発運用を続ける。
-受付管理を利用する場合は、利用者が確認した候補だけを `agokit setup --apply <候補ID>` で適用する。
+受付管理を利用する場合は、初回・更新とも承認済みの構成一式を `agokit update` で適用する。候補を固定する場合は `agokit setup --apply <候補ID>` を使う。
 候補の配置試験には `agokit deployment test <配置ID> --candidate <候補ID> --connect` を使う。
 課金の可能性がある `--prompt` は利用者の明示指示がある場合に限る。
 

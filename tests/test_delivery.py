@@ -94,6 +94,21 @@ class DeliveryTest(OrganizationCase):
         self.assertIn("deployment test second", str(expired["next_actions"]))
         self.assertNotIn("distribute second", str(expired["next_actions"]))
 
+    def test_initial_update(self):
+        result = self.run_cli("update")
+        self.assertTrue(result["initial"])
+        self.assertEqual(result["distributed"], [self.name])
+        self.assertEqual(result["tested"], [self.name])
+        self.assertEqual(self.run_cli("status")["state"], "closed")
+        self.assertEqual(self.run_cli("update")["state"], "unchanged")
+        self.assertEqual(self.run_cli("start")["generation"], 1)
+
+    def test_initial_failure(self):
+        with patch("agokit.setup.probes.probe", return_value=False):
+            self.assertIn("接続確認失敗", self.run_cli("update", error=True))
+        self.assertIsNone(Organization.load(self.root).home)
+        self.assertTrue(self.run_cli("update")["initial"])
+
     def test_update_intake(self):
         self.run_cli(*self.distribute, "--apply")
         self.run_cli(*self.test_cmd)

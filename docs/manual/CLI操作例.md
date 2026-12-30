@@ -61,13 +61,13 @@ agokit setup --apply $plan.candidate
 
 ### 差分更新
 
-適用済み組織の定義を編集したら、組織内で次を実行します。
+初回も変更時も、組織の定義を編集して承認を得たら、組織内で次を実行します。
 
 ~~~powershell
 agokit --json update
 ~~~
 
-ローカルの変更一式を承認して更新する操作です。事前に差分だけ確認する場合は agokit --json setup を使います。差分なしは unchanged、成功時は updated と配布先 distributed、接続確認先 tested を返します。接続確認は --connect のみで、モデルには依頼しません。初回構築には setup を使います。
+ローカルの変更一式を承認して更新する操作です。事前に差分だけ確認する場合は agokit --json setup を使います。差分なしは unchanged、成功時は updated と配布先 distributed、接続確認先 tested を返します。接続確認は --connect のみで、モデルには依頼しません。初回適用時は initial が true となり、受付は閉じたままです。業務開始には agokit start を実行します。
 
 稼働中に deployments/*.yaml などの変更で停止が必要な場合、update が受付停止、候補の再取得、更新、受付再開まで行います。再開時は restarted が true になり、generation に新しい受付世代が入ります。適用前に更新が失敗した場合は旧構成で受付を再開します。停止中の組織は起動しません。
 

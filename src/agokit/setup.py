@@ -485,7 +485,7 @@ def prepare(directory, apply):
 
 
 def register(commands, targets):
-    update = commands.add_parser("update", help="適用済み組織の差分配布・接続確認・適用")
+    update = commands.add_parser("update", help="初回配布・差分更新の接続確認と構成適用")
     update.set_defaults(action="update")
     cmd = commands.add_parser("setup", help="組織の初期化と構成候補の作成")
     cmd.add_argument("directory", type=Path, nargs="?", default=Path("."))

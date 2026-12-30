@@ -63,7 +63,7 @@ agokit job list --project demo
 
 1. **初期構築**　管理 PC で `agokit init ../MyOrg` を実行し、`cd ../MyOrg` で組織に移ります。秘書・組織設計担当・組織レビュワーのひな形が用意されます。
 2. **組織設計**　秘書が目的・予算・役割・決裁権を整理し、[最初の業務手順を検証](docs/manual/ワークフロー構築.md)します。必要に応じて[独立審査](docs/manual/組織設計.md)を利用します。
-3. **配置**　[配置と接続](docs/manual/初期セットアップ.md#配置と接続)に沿って定義・スキルを配布し、接続試験後に承認済みの構成を適用します。
+3. **配置**　[配置と接続](docs/manual/初期セットアップ.md#配置と接続)に沿って定義・スキルを確認し、初回も変更時も `agokit update` で承認済みの構成を配布・接続確認・適用します。
 4. **起動と委託**　`agokit start` 後に[稼働状態](docs/manual/初期セットアップ.md#起動と業務開始)を確認します。`agokit service submit 依頼.json` で委託し、`agokit service show 実行ID` で状態を確認します。[依頼の例](docs/manual/業務運用.md#依頼例)
 5. **終了**　`agokit status` で未完了の処理と受付世代を確認し、`agokit stop --generation 受付世代 --wait 10` で受付を終了します。
 
