@@ -26,7 +26,7 @@ python -m tests.integration.card_game.cards --team peer --cards 8 8 3 10
 毎回 `tests/integration/card_game/runs/<ID>/` に新しい組織を作る。`--out` で空の出力先を指定できる。既定の配札 A=4、B=9、C=2、D=7 なら全チームで B、D が選ばれる。上の peer の例は D、A になる。
 
 - `report.md` に選抜順、起案者、決裁者、ジョブ数、依頼順をまとめる。
-- `report.json` に親子ジョブ、担当者、ACP セッション ID、活動通知の件数を残す。
+- `report.json` に親子ジョブ、担当者、ACP セッション ID、活動通知の件数を残す。同じWFの同じ担当は直前の内部IDから継続し、モックの外部IDを維持する。担当間とWF外の起案は会話を分ける。
 - `workspaces/<チーム名>/selection.json` に各チームが提出した選抜と投票内容を残す。
 - 生成した組織の直下で `agokit job show <親ジョブ番号>` や `agokit usage --project peer` を実行できる。
 
