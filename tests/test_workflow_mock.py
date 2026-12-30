@@ -160,6 +160,7 @@ class PartTests(unittest.IsolatedAsyncioTestCase):
                 (await ctx.audit("a", "b", "text", ["ok"], outputs=files))["review"],
             ]
             for report in replies:
+                self.assertGreater(report["session"], 0)
                 self.assertEqual(report["outputs"], files if mode == "pass" else [])
                 self.assertEqual(report["unreported_outputs"], [] if mode == "pass" else files)
 

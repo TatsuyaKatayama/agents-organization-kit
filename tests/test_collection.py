@@ -167,4 +167,7 @@ async def run(ctx,task):
         self.assertEqual(report["uncollected_outputs"], [])
         self.assertTrue(report["collection"]["files"][0]["over_target"])
         self.assertIn("resubmission", report["collection"])
+        self.assertEqual(report["session"], report["collection"]["resubmission"]["session"])
+        self.assertEqual(report["session"], r["sessions"]["reviewer"])
+        self.assertNotEqual(report["session"], report["initial_session"])
         self.assertEqual(len(self.run_cli("job", "list")), 3)

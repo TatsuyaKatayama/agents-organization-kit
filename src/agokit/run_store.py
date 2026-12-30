@@ -90,7 +90,14 @@ class RunStore:
         return row
 
     def begin(self, key, parent, actor, name, version, inputs, release):
-        sig = digest([parent, actor, name, version, inputs, release])
+        from .continuity import selection_for
+
+        # A different source is a different request, even if the text is identical.
+        signature = [parent, actor, name, version, inputs, release]
+        source = selection_for(key)
+        if source is not None:
+            signature.append(source)
+        sig = digest(signature)
         with self.transaction() as db:
             old = db.execute("SELECT * FROM runs WHERE id=?", (key,)).fetchone()
             if old:

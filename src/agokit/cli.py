@@ -137,6 +137,14 @@ def parser():
 
     register(flows)
     start.add_argument("--resume", type=int)
+    start.add_argument(
+        "--inherit",
+        type=lambda s: int(s) if s.isdecimal() else s,
+        help="前回のWFジョブIDまたはサービス実行IDから会話を継続",
+    )
+    start.add_argument(
+        "--source", action="append", metavar="ROLE=ID", help="担当別にセッションIDまたは new を指定"
+    )
     start.add_argument("--release", default="")
     from .generated import correct
 
@@ -404,6 +412,9 @@ def run(args):
             return [{"name": p.stem} for p in sorted((org.root / "workflows").glob("*.py"))]
         if action == "decide":
             return decide(org, accepted=args.pop("choice") == "accept", **args)
+        from .continuity import cli_sources
+
+        args["sources"] = cli_sources(args.pop("source"))
         return asyncio.run(run_workflow(org, **args))
     if action == "ask":
         from dataclasses import asdict
@@ -471,7 +482,12 @@ def main(argv=None):
     try:
         result = run(args)
     except (ValueError, OSError, sqlite3.Error, yaml.YAMLError) as exc:
-        error = json.dumps({"error": str(exc)}, ensure_ascii=False) if as_json else f"agokit: {exc}"
+        from .continuity import ContinuationError
+
+        detail = {"error": str(exc)}
+        if isinstance(exc, ContinuationError):
+            detail["code"] = exc.code
+        error = json.dumps(detail, ensure_ascii=False) if as_json else f"agokit: {exc}"
         print(error, file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False) if as_json else display(result))

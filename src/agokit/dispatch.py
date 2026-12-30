@@ -17,6 +17,7 @@ from acp.schema import (
 )
 
 from . import conversation, harness, models, progress, usage, wsl
+from .continuity import ContinuationError
 from .deployment import Deployment
 from .environments import require_environment
 from .ledger import connect
@@ -124,6 +125,7 @@ class ActivityClient:
         self.meter.metadata(meta.get("kiro"), self.usage)
         if isinstance(update, UsageUpdate):
             self.usage["context"] = {"used": update.used, "size": update.size}
+            self.usage["context_remaining"] = max(0, update.size - update.used)
             if update.cost is not None:
                 self.usage["cost"] = update.cost.model_dump(include={"amount", "currency"})
         if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
@@ -274,8 +276,9 @@ async def _turn(client, deployment, cwd, task, connected):
         return result.stop_reason
 
 
-class RestoreUnsupported(ValueError):
-    pass
+class RestoreUnsupported(ContinuationError):
+    def __init__(self, reason):
+        super().__init__("restore_unsupported", reason)
 
 
 async def resume_session(
@@ -332,6 +335,9 @@ async def ask(
             require_route(ledger, project, route)
             if route:
                 route.verify(ledger, route_role, target)
+            from . import continuity
+
+            source = continuity.resolve(ledger, project, route_role, source)
             session, job, external, mode = usage.begin(
                 ledger,
                 target,
@@ -436,6 +442,10 @@ async def ask(
                 if external and not client.external_id
                 else ""
             )
+            if external and not client.external_id:
+                raise ContinuationError(
+                    "restore_failed", f"ジョブ {job}: ACP履歴の復元失敗 ({reason})。{tip}"
+                ) from exc
             raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
         finally:
             with connect(org) as ledger:
@@ -452,6 +462,8 @@ async def ask(
                     },
                 )
                 row = ledger.end_acp(job, session, reason, state)
+                if reason == "end_turn":
+                    continuity.remember(ledger, project, route_role, session)
                 conversation.turn(
                     ledger,
                     project,
