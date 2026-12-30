@@ -316,6 +316,10 @@ class WorkflowLibrary:
             result = {"state": "unknown", "step": str(exc)}
         except (OnHold, OSError) as exc:
             result = {"state": "held", "reason": str(exc)}
+            from .continuity import ContinuationError
+
+            if isinstance(exc, ContinuationError):
+                result["code"] = exc.code
         except ContactDenied as exc:
             result = {"state": "failed", "reason": str(exc), "dispatch": "denied"}
         except (Denied, ValueError, TypeError, KeyError, AttributeError) as exc:

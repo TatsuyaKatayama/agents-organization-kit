@@ -97,6 +97,7 @@ class MockOperations:
             }
         if op == "review":
             return {
+                "session": self.index,
                 **(
                     {"outputs": files, "collection": message["collection"]}
                     if p.get("outputs")
@@ -126,6 +127,7 @@ class MockOperations:
         if op in ("opinion", "proposal", "minutes"):
             return {
                 "text": message["response"],
+                "session": self.index,
                 "ref": ref,
                 **({"collection": message["collection"]} if "collection" in message else {}),
             }

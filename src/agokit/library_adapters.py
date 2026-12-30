@@ -82,11 +82,12 @@ async def collect_turn(org, deployment, project, params, prompt, send, *, interr
             "work_result": retry.get("work_result", "unknown"),
         }
         await refresh()
+        reply = {**reply, "initial_session": reply["session"], "session": retry["session"]}
     return {**reply, "collection": evidence}
 
 
 def evidence(reply):
-    return {"collection": reply["collection"]} if "collection" in reply else {}
+    return {k: reply[k] for k in ("collection", "session", "initial_session") if k in reply}
 
 
 def for_context(context, *, authorize, operations, check, transport=None, inputs=None):
@@ -103,7 +104,7 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
             else:
                 role = p.get("role") or (inputs or {}).get("recorder") or p["organizer"]
                 hint = {
-                    "review": '審査。JSON {"checks":{"条件名":"pass/fail/unknown"}} のみ',
+                    "review": '初回は全件を審査し指摘を出し切る。再監査は前回指摘の解消と変更差分・影響だけを確認し、新たな問題は差し戻す。JSON {"checks":{"条件名":"pass/fail/unknown"},"disposition":{"前回指摘":"処置"}} のみ',
                     "opinion": "意見を述べてください",
                     "proposal": "全員の意見を踏まえ統合案を提案してください",
                     "chair": '議長判断。JSON {"conclusion":"結論","reason":"理由"} のみ',
@@ -118,6 +119,10 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                 options = dict(transport or {})
                 if source is not None:
                     options.update(source=source, refs=())
+                elif interrupted and not options.get("source"):
+                    # An explicit process interruption is a fresh recovery request,
+                    # not a fallback after a refused restore.
+                    options["source"] = "new"
                 return await context._ask(
                     role,
                     text,
@@ -176,7 +181,8 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                 try:
                     value = json.loads(reply["response"])
                     if isinstance(value, dict):
-                        value.pop("collection", None)
+                        for reserved in ("collection", "session", "initial_session"):
+                            value.pop(reserved, None)
                         return {**value, **evidence(reply)}
                 except ValueError:
                     pass

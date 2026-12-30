@@ -150,7 +150,13 @@ def main():
                 text("partial")
                 emit({"id": req["id"], "result": {"stopReason": "cancelled"}})
                 continue
-            if mode == "stream":
+            if mode == "resume" and "再監査は前回指摘" in message:
+                text(json.dumps({"checks": {"test": "pass" if resumed else "fail"}}))
+            elif mode == "resume" and "意見を述べてください" in message:
+                text("opinion")
+            elif mode == "resume" and "議長判断。" in message:
+                text(json.dumps({"conclusion": "ok", "reason": "ok"}))
+            elif mode == "stream":
                 text("先頭")
                 text("other-message", "unrelated")
                 text("と末尾")
@@ -179,6 +185,8 @@ def main():
                 "stopReason": "end_turn",
                 "usage": {"inputTokens": 8, "outputTokens": 2, "totalTokens": 10},
             }
+            if mode == "resume" and "再監査は前回指摘" in message:
+                result["usage"].update(cachedReadTokens=3, cachedWriteTokens=1)
         else:
             continue
         if native == "kiro" and method in ("session/new", "session/load", "session/resume"):

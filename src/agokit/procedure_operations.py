@@ -282,10 +282,11 @@ def build(org, project, team, subject, name, data, options, authorize, workflow,
             "review",
             p,
             key,
-            'JSON {"checks":{"各条件":"pass/fail/unknown"},"disposition":{"前回指摘":"処置"}}',
+            '初回は全指摘を提示。再監査は前回指摘の解消と差分・影響だけを確認し、新たな問題は差し戻す。JSON {"checks":{"各条件":"pass/fail/unknown"},"disposition":{"前回指摘":"処置"}}',
         )
         parsed = json.loads(reply["response"])
-        parsed.pop("collection", None)
+        for reserved in ("collection", "session", "initial_session"):
+            parsed.pop(reserved, None)
         return {**parsed, **evidence(reply)}
 
     required = set(CUSTOM.get(name, ()))

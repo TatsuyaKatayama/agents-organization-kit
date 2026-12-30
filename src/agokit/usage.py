@@ -4,6 +4,7 @@ import hashlib
 import json
 from decimal import Decimal
 
+from .continuity import ContinuationError
 from .ledger import connect
 from .mediation import SessionManager, require
 from .runtime import DeploymentManager
@@ -17,7 +18,7 @@ def source_info(db, source):
         (source,),
     ).fetchone()
     if not row or not row["closed_at"]:
-        raise ValueError("終了した ACP セッションの内部 ID が必要です。")
+        raise ContinuationError("invalid_source", "終了した ACP セッションの内部 ID が必要です。")
     return row
 
 
@@ -38,7 +39,7 @@ def begin(
             or old["deployment"] != deployment.name
             or old["project"] != project
         ):
-            raise ValueError("元の案件または担当者と一致しません。")
+            raise ContinuationError("scope_mismatch", "元の案件または担当者と一致しません。")
         protected = manager.sources(old["root"])
         if handoff is None:
             if (
@@ -49,13 +50,17 @@ def begin(
                     "SELECT 1 FROM scoped_sessions WHERE session=?", (source,)
                 ).fetchone()
             ):
-                raise ValueError("役割別の案内を含むため、確認済みの要約で引き継いでください。")
+                raise ContinuationError(
+                    "role_restricted",
+                    "役割別の案内を含むため、確認済みの要約で引き継いでください。",
+                )
             if db.db.execute(
                 "SELECT 1 FROM acp_runs WHERE session=? AND stop_reason IN ('character_limit','model_changed')",
                 (source,),
             ).fetchone():
-                raise ValueError(
-                    "受信超過またはモデル変更のセッションは再開できません。確認済みの要約で引き継いでください。"
+                raise ContinuationError(
+                    "interrupted",
+                    "受信超過またはモデル変更のセッションは再開できません。確認済みの要約で引き継いでください。",
                 )
             manager.verify(project, deployment.agent, protected)
             external = old["external_id"]
@@ -67,8 +72,9 @@ def begin(
                 or workspace != old["workspace"]
                 or deployment.summary()["revision"] != old["revision"]
             ):
-                raise ValueError(
-                    "外部ID・作業場所・構成の版を確認できません。要約による引き継ぎには --handoff を使います。"
+                raise ContinuationError(
+                    "incompatible_session",
+                    "外部ID・作業場所・構成の版を確認できません。要約による引き継ぎには --handoff を使います。",
                 )
             newer = db.db.execute(
                 """SELECT s.id FROM acp_turns t JOIN sessions s ON t.session=s.id
@@ -77,7 +83,9 @@ def begin(
                 (root, source),
             ).fetchone()
             if newer:
-                raise ValueError(f"継続先のセッション {newer[0]} を確認してください。")
+                raise ContinuationError(
+                    "stale_source", f"継続先のセッション {newer[0]} を確認してください。"
+                )
         elif not handoff.strip():
             raise ValueError("引き継ぎ要約を指定してください。")
         elif protected:

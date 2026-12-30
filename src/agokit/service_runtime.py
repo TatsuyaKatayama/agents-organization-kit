@@ -181,8 +181,33 @@ def guard(org, row, spec):
 
 
 async def execute(org, row):
+    from . import continuity
+    from .ledger import connect
+
     spec = json.loads(row["request"])
     guard(org, row, spec)
+    if spec["procedure"].startswith("agent/"):
+        return await _execute(org, row, spec)
+    scope = "service:" + row["id"]
+    with connect(org) as db:
+        continuity.prepare(
+            db,
+            row["project"],
+            scope,
+            spec.get("inherit"),
+            spec.get("sources"),
+            schedule=dict(row).get("schedule"),
+        )
+    with continuity.activate(scope):
+        result = await _execute(org, row, spec)
+    with read_only(org) as db:
+        sessions = continuity.latest(db, row["project"], scope)
+    if sessions:
+        result = {**result, "sessions": sessions}
+    return result
+
+
+async def _execute(org, row, spec):
     project = row["project"]
     key = row["id"]
     kind, name = spec["procedure"].split("/")
@@ -248,6 +273,12 @@ async def execute(org, row):
         return args
 
     if kind == "workflow":
+        if spec.get("sources"):
+            with read_only(org) as db:
+                team = project_team(db, Team.load(org, field(data, "team")), project)
+            require(
+                not (set(spec["sources"]) - set(team.members)), "継続先の役割がチームにありません"
+            )
         require(authorize(org.secretary, "workflow", spec), "手順の権限不足")
         if row["resume"]:
             with read_only(org) as db:
@@ -311,9 +342,11 @@ async def execute(org, row):
                 route_role=role,
                 contacts=participants(org, group, initiator, role, "consult", params),
             )
+        except OnHold:
+            raise
         except Exception as exc:
             raise RuntimeError("相談の送信を照合してください") from exc
-        return {k: reply[k] for k in ("job", "response", "state")}
+        return {k: reply[k] for k in ("job", "response", "state", "session") if k in reply}
 
     async def workflow(params, opid):
         try:

@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import checkpoints, coordination, directory
+from . import checkpoints, continuity, coordination, directory
 from .dependencies import DependencyHold, build, sha
 from .dependencies import check as dependency_check
 from .deployment import Deployment, definition
@@ -195,6 +195,8 @@ class Context:
     verify_pin: object = None
     service_id: str | None = None
     interrupted: bool = False
+    inherit: int | str | None = None
+    sources: dict | None = None
 
     def _current(self):
         current = _current_team(self.org, self.execution) if self.execution else self.team
@@ -270,14 +272,22 @@ class Context:
         return answer
 
     async def instruct(
-        self, recipient, instruction, *, inputs=None, outputs=None, resubmit=None, key=None
+        self,
+        recipient,
+        instruction,
+        *,
+        source=None,
+        inputs=None,
+        outputs=None,
+        resubmit=None,
+        key=None,
     ):
         data = {
             "recipient": recipient,
             "instruction": instruction,
             **_files(inputs, outputs, resubmit),
         }
-        result = await self._simple("instruction", data, key)
+        result = await self._simple("instruction", data, key, source=source)
         return result["report"]
 
     async def audit(
@@ -287,6 +297,7 @@ class Context:
         artifact,
         conditions,
         *,
+        source=None,
         inputs=None,
         outputs=None,
         resubmit=None,
@@ -302,6 +313,7 @@ class Context:
                 **_files(inputs, outputs, resubmit),
             },
             key,
+            source=source,
         )
 
     async def meeting(
@@ -312,6 +324,7 @@ class Context:
         *,
         organizer=None,
         recorder=None,
+        source=None,
         inputs=None,
         outputs=None,
         resubmit=None,
@@ -328,6 +341,7 @@ class Context:
                 **_files(inputs, outputs, resubmit),
             },
             key,
+            source=source,
         )
 
     async def _simple(self, name, inputs, key, **options):
@@ -335,6 +349,9 @@ class Context:
 
         result = await self._standard(key or self._slot(), name, inputs, **options)
         if result["state"] != "completed":
+            if result.get("code"):
+                code = result["code"]
+                raise continuity.ContinuationError(code, result["reason"].removeprefix(code + ": "))
             raise OnHold(
                 result.get("reason") or f"{name} {result['state']} {result.get('step', '')}"
             )
@@ -418,15 +435,32 @@ class Context:
             with connect(self.org) as db:
                 db.close_session(sid)
 
-    async def standard(self, key, name, inputs, *, operations=None, authorize=None, check=None):
+    async def standard(
+        self, key, name, inputs, *, operations=None, authorize=None, check=None, source=None
+    ):
         if self.plan:
             self.plan.allow(self.node, "standard", name, self.role, self.node[2], inputs)
         return await self._standard(
-            key, name, inputs, operations=operations, authorize=authorize, check=check
+            key,
+            name,
+            inputs,
+            operations=operations,
+            authorize=authorize,
+            check=check,
+            source=source,
         )
 
     async def _standard(
-        self, key, name, inputs, *, operations=None, authorize=None, check=None, transport=None
+        self,
+        key,
+        name,
+        inputs,
+        *,
+        operations=None,
+        authorize=None,
+        check=None,
+        transport=None,
+        source=None,
     ):
         from .library_adapters import for_context
         from .service_runtime import context_policy
@@ -448,7 +482,15 @@ class Context:
             transport=transport,
             inputs=inputs,
         )
-        result = await lib.run(f"{self.job}:{key}", name, inputs)
+        run_key = f"{self.job}:{key}"
+        with continuity.select(run_key, source):
+            result = await lib.run(run_key, name, inputs)
+        if continuity.current():
+            with read_only(self.org) as db:
+                result = {
+                    **result,
+                    "sessions": continuity.latest(db, self.project, continuity.current()),
+                }
         if lib.dispatch_error is not None:
             raise lib.dispatch_error
         checkpoints.boundary(self, f"after:{key}")
@@ -621,6 +663,10 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                     "INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"])
                 )
             db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
+        scope_id = continuity.current() or f"job:{job}"
+        continuity.prepare(db, ctx.project, scope_id, ctx.inherit, ctx.sources)
+        if ctx.service_id and ctx.job is None:
+            db.db.execute("UPDATE workflow_sessions SET job=? WHERE scope=?", (job, scope_id))
         executor, execution = _workflow_context(ctx, identity, job, deployment[1], pinned)
         if resume is None:
             refs = [
@@ -680,7 +726,8 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             )
             return entry(GeneratedContext(inner, manifest) if manifest else inner, task)
 
-        result = await executor.execute(execution, invoke, task=task)
+        with continuity.activate(scope_id):
+            result = await executor.execute(execution, invoke, task=task)
         if not isinstance(result, str):
             raise TypeError("ワークフローの戻り値は文字列にしてください。")
         executor.authorize(execution, name)
@@ -689,6 +736,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             if ctx.route:
                 ctx.route.verify_approver(db, ctx.team)
             db.update_job(job, ctx.session, "completed" if builtin else "approval")
+            sessions = continuity.latest(db, ctx.project, scope_id)
             if child_key:
                 checkpoints.remember(
                     db,
@@ -709,10 +757,17 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         with connect(ctx.org) as db:
             state = "unknown" if db.has_open_children(job) else "failed"
             db.update_job(job, ctx.session, state, note=type(exc).__name__)
-        if isinstance(exc, DependencyHold) or not isinstance(exc, Exception):
+        if isinstance(exc, (DependencyHold, continuity.ContinuationError)) or not isinstance(
+            exc, Exception
+        ):
             raise
         raise ValueError(f"ジョブ {job} ({name}) の実行エラー: {exc}") from exc
-    return {"job": job, "state": "completed" if builtin else "approval", "response": result}
+    return {
+        "job": job,
+        "state": "completed" if builtin else "approval",
+        "response": result,
+        **({"sessions": sessions} if sessions else {}),
+    }
 
 
 async def run_workflow(
@@ -732,6 +787,8 @@ async def run_workflow(
     _builtin=False,
     _verify_pin=None,
     _service_id=None,
+    inherit=None,
+    sources=None,
 ):
     group = Team.load(org, team)
     if role not in group.proposers:
@@ -744,6 +801,10 @@ async def run_workflow(
         if task_id and not route:
             raise ValueError("タスクの設計案が採用されていません。")
         group = project_team(db, group, project)
+        if resume is not None and (inherit is not None or sources):
+            raise ValueError("再開時は保存済みの継続先を使用します")
+        if set(continuity.mapping(sources)) - set(group.members):
+            raise ValueError("継続先の役割がチームにありません")
         sid = db.open_session(project, group.agent(org, role))["id"]
     try:
         return await _execute(
@@ -758,6 +819,8 @@ async def run_workflow(
                 route=route,
                 verify_pin=_verify_pin,
                 service_id=_service_id,
+                inherit=inherit,
+                sources=sources,
             ),
             name,
             task,

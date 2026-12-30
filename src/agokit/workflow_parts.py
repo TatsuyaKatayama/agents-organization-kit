@@ -90,6 +90,7 @@ def parts(org, query="", detail=None):
                 "returns": fields,
                 "types": TYPES[detail],
                 "optional": "inputs: 参照パス配列、outputs: 提出パス配列（path と target_chars または target_bytes も可）",
+                "session": "担当別に継続。source に内部IDまたは new（会議は役割別辞書も可）。回答・報告・review・minutes の session が最新ID",
                 "submission": "指定時は "
                 + {
                     "consult": "回答",
@@ -322,6 +323,7 @@ class Fixture:
         return await self._standard(key or f"step-{len(self.calls)}", name, inputs)
 
     async def _standard(self, key, name, inputs, **options):
+        options.pop("source", None)
         if any(value is not None for value in options.values()):
             raise ValueError("外部の操作・権限関数は模擬対象外です")
         ops = MockOperations(self.role, self.branch, len(self.calls), self.children, self.validate)

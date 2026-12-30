@@ -305,6 +305,11 @@ agokit session resume $first.session '前回の番号に8を加え、結果だ�
 チームで使う場合は、役割に `reviewer=checker-kiro` のように配置を割り当てます。
 既存セッションは元の配置に紐づくため、接続先を変更するときは新しい依頼から始めます。
 
+## WF間の引き継ぎ
+
+`workflow run` は毎回新規。継続する場合は `--inherit 前回のWFジョブID` または `--source 役割=セッションID` を追加します。[定期実行と担当別の指定](ワークフロー構築.md#担当別に会話を続ける)を参照してください。
+`agokit --json usage --session 81` の `turns` でコンテキスト残量 `context_remaining` と利用量を確認します。キャッシュの読み書きもハーネスが通知した範囲のみ記録し、未取得をゼロとみなしません。
+
 ## セッションの再開と利用量
 
 ```console
@@ -410,7 +415,7 @@ agokit workflow decide 2 accept --by secretary --reason "案件への採用を�
 出力先は `ctx.workspace` です。循環と12階層を超える呼び出しは拒否します。
 `await ctx.run("verify_case", task, role="verification")` では指定した担当者のセッションで
 Python 手順を実行します。LLM への問い合わせには `ctx.consult` を使います。
-同じ担当者との会話を続けるには、直前の応答の内部セッション ID を
+同じWF内の会話は担当別に自動で続きます。継続元を明示する場合は、最新の内部セッション ID を
 `await ctx.consult("reviewer", question, source=previous["session"])` として渡します。
 相談権限、案件、配置、構成の版を再確認し、復元できない場合は停止します。
 [Codex と KAS の往復テスト](../../tests/integration/dialogue/README.md)では、

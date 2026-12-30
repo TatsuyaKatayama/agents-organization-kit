@@ -108,6 +108,14 @@ class ServiceTests(OrganizationCase):
         from examples.add_echo import add_echo
 
         add_echo(self.root)
+        # This regression uses the stateless echo peer (no ACP history).
+        review = self.root / "workflows/review.py"
+        review.write_text(
+            review.read_text(encoding="utf8").replace(
+                'ctx.consult("reviewer", task)', 'ctx.consult("reviewer", task, source="new")'
+            ),
+            encoding="utf8",
+        )
         marker = self.dir / "checkpoint"
         (self.root / "workflows/interrupt.dependencies.yaml").write_text(
             "children: [{name: review}]"
