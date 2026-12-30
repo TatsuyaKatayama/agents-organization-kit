@@ -13,3 +13,5 @@ description: agokit の標準手順を探し、組織固有の Python 手順を�
 `ctx.workspace / "outline.json"` は Path。workspace は属性。`await ctx.run("verify", task)` は子手順。相談・指示の結果は辞書で `reply["response"]` が本文。監査は `result["review"]["checks"]` が条件別の辞書。型と失敗時の扱いは `workflow parts --detail` に workspace、run、consult、instruction、review、meeting を指定する。
 
 標準の依頼には関係者の公開責務が付く。追加の照会は ctx.organization_lookup を使う。相談・指示は work_result と業務条件で分岐し、未確認を完了扱いしない。検収や再試行は必要な場合だけ組む。
+
+同じWFでは担当別に会話を継続。監査は初回に全件、次は前回指摘と差分・影響を確認。別WFは原則新規。引き継ぐ場合のみ --inherit または --source 役割=ID を指定。
