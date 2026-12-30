@@ -1,4 +1,4 @@
-"""Apply one explicit update of an existing organization, preserving its intake state."""
+"""Deploy an initialized organization or update it while preserving intake state."""
 
 from . import delivery
 from .execution import OnHold
@@ -11,8 +11,6 @@ from .setup import SetupService, _check_idle, _evidence, _plan, needs_stop
 
 
 def update(org):
-    if not org.home:
-        raise OnHold("初回構築は agokit setup を使用してください。")
     with claim_file(org, "organization-update"):
         service = SetupService(org)
         plan = service.plan()
@@ -24,13 +22,14 @@ def update(org):
             "tested": [],
             "restarted": False,
         }
-        if not plan["changes"] and plan["config"] == org.root.name:
+        if org.home and not plan["changes"] and plan["config"] == org.root.name:
             return {**result, "state": "unchanged"}
         if plan["held"]:
             raise OnHold("保留中の構成があります。agokit --json setup で held を確認してください。")
         with read_only(org) as ledger:
             row = OperationService(ledger).row()
-            pause = needs_stop(row, _plan(ledger, key), ledger)
+            result["initial"] = row is None
+            pause = row is not None and needs_stop(row, _plan(ledger, key), ledger)
         if not pause:
             return _apply(org, service, plan, result)
 
@@ -102,7 +101,7 @@ def _apply(org, service, plan, result):
             continue
         report = service.test(key, name, "connect", None)
         if not report["ok"]:
-            raise OnHold(f"{name} の接続確認失敗。旧構成を維持します。試験ID {report['test_id']}")
+            raise OnHold(f"{name} の接続確認失敗。候補は未適用です。試験ID {report['test_id']}")
         result["tested"].append(name)
     if service.plan()["candidate"] != key:
         raise OnHold("更新中に候補が変わりました。agokit --json setup で差分を確認してください。")
