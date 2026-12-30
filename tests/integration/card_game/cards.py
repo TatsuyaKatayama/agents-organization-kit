@@ -18,7 +18,7 @@ def trace(org, project):
     with connect(org) as db:
         rows = db.rows(
             """
-            SELECT j.id,j.parent,j.title,j.state,s.agent,s.external_id,t.session,
+            SELECT j.id,j.parent,j.title,j.state,s.agent,s.external_id,t.session,t.source,t.root,
                    parent.proposer AS caller,flow.workflow,flow.proposer,
                    (SELECT count(*) FROM events a WHERE a.job=j.id AND a.kind='acp'
                       AND a.note='agent_message_chunk') AS messages
@@ -115,7 +115,26 @@ def audit(org, project, mode, job, selected, cards):
     )
     calls = [r for r in rows if r["session"]]
     require(all(r["external_id"] and r["messages"] for r in calls), "ACPの応答記録なし")
-    require(len({r["external_id"] for r in calls}) == len(calls), "セッション重複")
+    require(len({r["session"] for r in calls}) == len(calls), "内部セッション重複")
+    latest = {}
+    external_ids = set()
+    for turn in calls:
+        # The standalone proposal precedes the workflow and has its own conversation.
+        key = (turn["parent"] is not None, turn["agent"])
+        previous = latest.get(key)
+        if previous is None:
+            require(
+                turn["source"] is None and turn["root"] == turn["session"], "初回の継続元が不正"
+            )
+            require(turn["external_id"] not in external_ids, "別の会話と外部セッションが重複")
+            external_ids.add(turn["external_id"])
+        else:
+            require(turn["source"] == previous["session"], "直前の担当セッションから未継続")
+            require(
+                turn["root"] == previous["root"] and turn["external_id"] == previous["external_id"],
+                "継続中に会話が切り替わりました",
+            )
+        latest[key] = turn
     actual = [(r["caller"], r["agent"], r["operation"]) for r in calls]
     route = [("secretary", p, "read") for p in PLAYERS]
     voters = ["secretary"]
