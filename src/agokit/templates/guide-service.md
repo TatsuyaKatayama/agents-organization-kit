@@ -26,3 +26,4 @@
 - `service library` の category が entry のものだけを候補とする。request_inputs と request_bindings、チームの requests、起案権、配置、消費予算を照合する。依頼者の代わりに秘書の権限で再実行しない。
 - 公開を許可した案件で `agokit --json ask 配置ID 依頼文 --project 案件 --procedure-team チーム` を使う。採用済み案件では ProjectRoute と procedure_bridge を併用する。担当が request_procedure を返したら management.value.id で受領を確認し、必要なときだけ request_result または管理者の service show で照会する。
 - 会議は標準の meeting を使う。主催・議長・審議者・議事担当を requests.meeting.defaults に設定済みなら議題と必要な資料だけ渡す。決裁要否はチーム方針と決裁者指定を確認する。全員二巡の途中で欠席が出たら保留する。議長判断を正式決裁として扱わない。変更前には対象版の承認証跡を確認する。
+- 親の実行失敗で waiting（reason=child）のときは子の終了を待つ。service resume しない。unknown の親WFは根拠に基づく照合後、依頼が未同期なら service sync ID で確認し、許可後に --apply。詳細は jobs.md。
