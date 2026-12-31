@@ -197,13 +197,17 @@ class JobManager:
             reasons=reasons,
             stop_requested=attempt["stop_requested"],
         )
-        if row["parent"] is None and row["state"] == "approval" and state in (*FINAL, "unknown"):
+        if (
+            row["parent"] is None
+            and (row["state"] == "approval" or kind == "children_closed")
+            and state in (*FINAL, "unknown")
+        ):
             from .service_queue import Queue, installed
 
             if installed(self.db):
                 run = self.db.execute(
-                    "SELECT * FROM service_runs WHERE state='approval' AND resume=? AND project=?",
-                    (job, row["project"]),
+                    "SELECT * FROM service_runs WHERE state=? AND resume=? AND project=? AND (state='approval' OR (due IS NULL AND json_extract(result,'$.reason')='child'))",
+                    (row["state"], job, row["project"]),
                 ).fetchone()
                 if run:
                     Queue(self.ledger).workflow_result(run, json.loads(run["result"]))
@@ -299,6 +303,7 @@ class JobManager:
         agent=None,
         stopped=False,
         evidence=None,
+        workflow_retry=False,
     ):
         job, number, state = row["id"], old["attempt"], old["state"]
         if action in ("retry", "resume"):
@@ -306,6 +311,11 @@ class JobManager:
 
             gate(self.ledger)
         if action == "retry":
+            if (
+                not workflow_retry
+                and self.db.execute("SELECT 1 FROM workflow_runs WHERE job=?", (job,)).fetchone()
+            ):
+                raise OnHold("親Python WFは workflow run --retry で条件を照合してください")
             return self._retry(row, old, refs, agent)
         if state in FINAL:
             raise ValueError("終了済みの試行です。")

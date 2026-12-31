@@ -131,17 +131,16 @@ def config_version(org, team):
     return sha(config.encode())
 
 
-def _workflow_context(ctx, identity, job, deployment, pinned):
+def _workflow_context(ctx, identity, job, deployment, pinned, attempt):
     def check(execution, operation):
         return PermissionManager.evaluate(execution, operation, org=ctx.org, parent=ctx.execution)
 
     executor = ToolExecutor(check)
     name, agent = identity["name"], identity["agent"]
-    # v0.1 has one request and one attempt per workflow job.
     resolved = {
         "job_id": job,
         "request_id": f"workflow-{job}",
-        "attempt_id": 1,
+        "attempt_id": attempt,
         "session_id": ctx.session,
         "executor_id": agent,
         "role_id": ctx.role,
@@ -194,6 +193,7 @@ class Context:
     node: tuple = ()
     verify_pin: object = None
     service_id: str | None = None
+    retry: bool = False
     interrupted: bool = False
     inherit: int | str | None = None
     sources: dict | None = None
@@ -596,7 +596,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
         # Link nested calls before execution so a process interruption never
         # allocates a second child for the same slot.
         child_key = None
-        if ctx.service_id and ctx.job is not None and not builtin:
+        if ctx.job is not None and not builtin:
             from .run_store import digest
 
             child_key = "child-run:" + ctx._slot()
@@ -625,7 +625,6 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                 tasks=(ctx.route.task,) if ctx.route else (),
             )["id"]
         )
-        bind(db, job)
         if child_key and resume is None:
             checkpoints.remember(db, ctx.job, child_key, {"job": job, "signature": signature})
         checkpoints.schema(db.db)
@@ -653,13 +652,20 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             interrupted = (
                 json.loads(checkpoints.get(db, job)["pending"] or "{}").get("kind") == "process"
             )
-            checkpoints.restore(db, job, identity, release)
+            if ctx.retry and ctx.job is None:
+                checkpoints.retry(db, job, identity)
+            else:
+                checkpoints.restore(db, job, identity, release)
             db.attach(job, ctx.session)
         else:
             db.db.execute(
                 "INSERT INTO workflow_boundaries(job,identity) VALUES(?,?)",
                 (job, json.dumps(identity)),
             )
+            if ctx.job is None and not builtin:
+                checkpoints.remember(
+                    db, job, "retry-config", ctx.org.root.name if ctx.org.home else "local"
+                )
             if manifest:
                 db.db.execute("""CREATE TABLE IF NOT EXISTS generated_runs(
                     job INTEGER PRIMARY KEY REFERENCES jobs, candidate TEXT NOT NULL)""")
@@ -667,11 +673,19 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                     "INSERT INTO generated_runs VALUES (?,?)", (job, manifest["candidate"])
                 )
             db.db.execute("INSERT INTO workflow_scopes VALUES (?,?,?,?)", (job, scope, agent, name))
+        bind(db, job)
+        attempt = db._job(job)["current_attempt"]
         scope_id = continuity.current() or f"job:{job}"
+        if attempt > 1:
+            prior = db.db.execute(
+                "SELECT scope FROM workflow_sessions WHERE job=? AND project=?", (job, ctx.project)
+            ).fetchone()
+            if prior:
+                scope_id = prior[0]
         continuity.prepare(db, ctx.project, scope_id, ctx.inherit, ctx.sources)
         if ctx.service_id and ctx.job is None:
             db.db.execute("UPDATE workflow_sessions SET job=? WHERE scope=?", (job, scope_id))
-        executor, execution = _workflow_context(ctx, identity, job, deployment[1], pinned)
+        executor, execution = _workflow_context(ctx, identity, job, deployment[1], pinned, attempt)
         if resume is None:
             refs = [
                 *execution.version_refs,
@@ -798,12 +812,17 @@ async def run_workflow(
     purpose="execute",
     resume=None,
     release="",
+    retry=None,
     _builtin=False,
     _verify_pin=None,
     _service_id=None,
     inherit=None,
     sources=None,
 ):
+    if retry is not None:
+        if resume is not None or _builtin or _service_id or release:
+            raise ValueError("再試行と再開は併用できません")
+        resume = retry
     group = Team.load(org, team)
     if role not in group.proposers:
         raise ValueError(f"{role} に起案権がありません。")
@@ -833,6 +852,7 @@ async def run_workflow(
                 route=route,
                 verify_pin=_verify_pin,
                 service_id=_service_id,
+                retry=retry is not None,
                 inherit=inherit,
                 sources=sources,
             ),

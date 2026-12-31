@@ -39,7 +39,7 @@ def can_reload(db, generation):
 def idle(db):
     return not installed(db) or (
         not db.execute(
-            "SELECT 1 FROM service_runs WHERE state IN ('queued','running','waiting')"
+            "SELECT 1 FROM service_runs WHERE state IN ('queued','running') OR (state='waiting' AND due IS NOT NULL)"
         ).fetchone()
         and not db.execute("SELECT 1 FROM service_schedules WHERE state='active'").fetchone()
     )
@@ -144,6 +144,24 @@ def work(org, generation, key):
             return
         if failure is not None:
             diagnostics.record(db, failure, "service", service=key, job=current["resume"])
+            if (
+                current["resume"]
+                and not current["cancel"]
+                and json.loads(current["request"])["procedure"].startswith("workflow/")
+            ):
+                root = db._job(current["resume"])
+                if db.awaiting_children(root) or (
+                    root["state"] == "failed" and db.execution_result(root) == "failed"
+                ):
+                    q.workflow_result(
+                        current,
+                        {
+                            "job": root["id"],
+                            "attempt": root["current_attempt"],
+                            "state": root["state"],
+                        },
+                    )
+                    return
         state = result["state"]
         if state == "approval" and json.loads(current["request"])["procedure"].startswith(
             "workflow/"

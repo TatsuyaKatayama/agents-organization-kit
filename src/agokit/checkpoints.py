@@ -22,7 +22,7 @@ def transition(db, job, action, actor, **options):
     row = db._job(job)
     return JobManager(db).transition(
         job,
-        attempt=1,
+        attempt=row["current_attempt"],
         revision=row["revision"],
         command_id=uuid4().hex,
         actor=actor,
@@ -34,7 +34,7 @@ def transition(db, job, action, actor, **options):
 def get(db, job):
     schema(db.db)
     row = db.db.execute("SELECT * FROM workflow_boundaries WHERE job=?", (job,)).fetchone()
-    if not row or db._job(job)["current_attempt"] != 1:
+    if not row:
         raise ValueError("再開可能な手順ではありません")
     return row
 
@@ -171,11 +171,43 @@ def interrupted(db, pid, root):
         raise ValueError("中断対象を特定できません")
 
 
+def retry(db, job, identity):
+    """Only retry a failed execution, never a vote or a changed plan."""
+    row = db._job(job)
+    boundary = get(db, job)
+    if (
+        row["parent"] is not None
+        or row["state"] != "failed"
+        or db.execution_result(row) != "failed"
+        or boundary["pending"]
+        or identity.get("candidate")
+        or identity.get("builtin")
+        or json.loads(boundary["identity"]) != identity
+        or json.loads(boundary["history"]).get("retry-config")
+        != (db.org.root.name if db.org.home else "local")
+    ):
+        raise ValueError(
+            "同一条件で実行失敗が確定した親Python WFのみ再試行できます。変更時は新規WFを使用してください"
+        )
+    if db.db.execute("SELECT 1 FROM jobs WHERE parent=? AND state!='completed'", (job,)).fetchone():
+        raise ValueError("未採用の子の結果を再利用できません。新規WFを使用してください")
+    from .service_queue import installed
+
+    if (
+        installed(db.db)
+        and db.db.execute(
+            "SELECT 1 FROM service_runs WHERE resume=? AND state!='failed'", (job,)
+        ).fetchone()
+    ):
+        raise ValueError("先にサービス依頼を照合してください")
+    transition(db, job, "retry", identity["role"], workflow_retry=True)
+
+
 def restore(db, job, identity, release):
     row = get(db, job)
     if not row["pending"] or json.loads(row["identity"]) != identity:
         raise ValueError("再開条件が一致しません")
-    VersionManager(db).check(job, 1)
+    VersionManager(db).check(job, db._job(job)["current_attempt"])
     event = json.loads(row["pending"])
     role = identity["role"]
     if db._job(job)["state"] == "suspended":
