@@ -184,9 +184,17 @@ def for_context(context, *, authorize, operations, check, transport=None, inputs
                         for reserved in ("collection", "session", "initial_session"):
                             value.pop(reserved, None)
                         return {**value, **evidence(reply)}
+                    problem = "not_object"
+                except json.JSONDecodeError:
+                    problem = "invalid_json" if reply["response"].strip() else "missing"
                 except ValueError:
-                    pass
-                return {"error": "format", "job": reply["job"]}
+                    problem = "invalid_json"
+                return {
+                    "error": "format",
+                    "job": reply["job"],
+                    "format_reason": problem,
+                    **evidence(reply),
+                }
             return {"text": reply["response"], "ref": str(reply["job"]), **evidence(reply)}
 
         return send

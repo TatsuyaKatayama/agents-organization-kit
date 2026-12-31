@@ -48,6 +48,62 @@ class TurnCompletionTest(unittest.IsolatedAsyncioTestCase):
         self.client.select_answer()
         self.assertEqual("".join(self.client.chunks), "ab")
 
+    async def test_boundary_without_a_reply(self):
+        c = self.client
+        c.external_id = "example"
+        c.attempted = True
+        from acp.schema import ToolCallStart
+
+        tool = ToolCallStart(sessionUpdate="tool_call", toolCallId="1", title="read")
+        with patch.object(c, "record"):
+            add(c, "progress")
+            await c.session_update("other", tool)
+            self.assertEqual(c.tool_count, 0)
+            await c.session_update("example", tool)
+        c.select_answer()
+        self.assertEqual(c.chunks, [])
+        self.assertEqual(c.selection["method"], "missing")
+        self.assertEqual(c.progress, ["progress"])
+
+    def test_explicit_phase_wins_over_boundary(self):
+        c = self.client
+        add(c, "answer", "a", "final_answer")
+        c.tool_count += 1
+        add(c, "update")
+        c.select_answer()
+        self.assertEqual(c.chunks, ["answer"])
+        self.assertEqual(c.progress, ["update"])
+
+    def test_id_takes_priority_over_unlabelled_message(self):
+        c = self.client
+        add(c, "first", "p")
+        c.tool_count += 1
+        add(c, "answer", "f")
+        add(c, "note")
+        c.select_answer()
+        self.assertEqual(c.chunks, ["answer"])
+        self.assertEqual(c.selection["method"], "message_id")
+        self.assertEqual(c.progress, ["first", "note"])
+
+    async def test_status_update_does_not_break_text(self):
+        from acp.schema import ToolCallProgress
+
+        c = self.client
+        c.external_id = "example"
+        c.attempted = True
+        c.tool_count = 1
+        add(c, "a")
+        with patch.object(c, "record"):
+            await c.session_update(
+                "example",
+                ToolCallProgress(
+                    sessionUpdate="tool_call_update", toolCallId="1", status="completed"
+                ),
+            )
+        add(c, "b")
+        c.select_answer()
+        self.assertEqual(c.chunks, ["a", "b"])
+
     def test_progress_only(self):
         add(self.client, "wait", None, "commentary")
         self.client.select_answer()

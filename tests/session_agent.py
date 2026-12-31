@@ -56,6 +56,7 @@ def main():
                 "cancel": {},
                 "question": {},
                 "tools": {},
+                "malformed": {},
             }
             result = {"protocolVersion": 1, "agentCapabilities": caps[mode]}
         elif method == "session/new":
@@ -68,6 +69,7 @@ def main():
             result = {}
         elif method == "session/prompt":
             if native:
+                text("Interim note.")
                 emit(
                     {
                         "id": 43,
@@ -150,8 +152,36 @@ def main():
                 text("partial")
                 emit({"id": req["id"], "result": {"stopReason": "cancelled"}})
                 continue
-            if mode == "resume" and "再監査は前回指摘" in message:
-                text(json.dumps({"checks": {"test": "pass" if resumed else "fail"}}))
+            if mode == "resume" and ("再監査は前回指摘" in message or "議長判断。" in message):
+                text("Checking the files.")
+                for index in range(2):
+                    update(
+                        {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": str(index),
+                            "title": "read",
+                            "kind": "read",
+                        }
+                    )
+                    update(
+                        {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": str(index),
+                            "status": "completed",
+                        }
+                    )
+                update(
+                    {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": {"type": "text", "text": "private thought"},
+                    }
+                )
+            if mode == "malformed":
+                text('prefix{"checks":{"test":"pass"}}')
+            elif mode == "resume" and "再監査は前回指摘" in message:
+                answer = json.dumps({"checks": {"test": "pass" if resumed else "fail"}})
+                text(answer[:5])
+                text(answer[5:])
             elif mode == "resume" and "意見を述べてください" in message:
                 text("opinion")
             elif mode == "resume" and "議長判断。" in message:
