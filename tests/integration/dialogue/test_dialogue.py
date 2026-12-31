@@ -125,7 +125,7 @@ class DialogueTest(OrganizationCase):
         self.behavior = "cancel"
         self.assertIn("完了しませんでした", self.relay(error=True))
         self.assertEqual(
-            self.run_cli("status")["jobs"], {"unknown": 1, "approval": 1, "cancelled": 1}
+            self.run_cli("status")["jobs"], {"waiting": 1, "approval": 1, "cancelled": 1}
         )
         self.assertEqual(self.run_cli("status")["open_sessions"], 0)
 

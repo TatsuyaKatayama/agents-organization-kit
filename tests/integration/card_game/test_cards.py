@@ -146,7 +146,7 @@ class CardTests(unittest.TestCase):
             asyncio.run(execute(self.org, "case", "topdown"))
         rows, sessions = trace(self.org, "case")
         self.assertEqual(
-            [r["state"] for r in rows], ["unknown", "approval", "approval", "approval", "unknown"]
+            [r["state"] for r in rows], ["waiting", "approval", "approval", "approval", "unknown"]
         )
         with self.assertRaisesRegex(ValueError, "未終了"):
             vote(self.org, rows[0]["id"], "secretary", True, "未確定")

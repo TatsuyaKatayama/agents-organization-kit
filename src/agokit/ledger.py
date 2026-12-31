@@ -317,7 +317,7 @@ class Ledger:
 
             result["execution_result"] = self.execution_result(result)
 
-            if self.version and result["state"] == "approval":
+            if self.version and (result["state"] == "approval" or self.awaiting_children(result)):
                 result["decision_guidance"] = decision_guidance(self, result)
             result["workflow"] = dict(flow)
             result["decision_policy"] = policy(self, job, flow)
@@ -425,6 +425,18 @@ class Ledger:
             WHERE j.id=? ORDER BY w.job DESC LIMIT 1""",
             (job,),
         ).fetchone()
+
+    def awaiting_children(self, row):
+        return (
+            row["state"] == "waiting"
+            and self.version
+            and self.db.execute(
+                """SELECT 1 FROM waits WHERE job=? AND attempt=? AND reason='child'
+               AND target='workflow:children' AND resolved_at IS NULL""",
+                (row["id"], row["current_attempt"]),
+            ).fetchone()
+            is not None
+        )
 
     def open_children(self, job):
         return self.db.execute(

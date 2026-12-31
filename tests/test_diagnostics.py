@@ -54,7 +54,9 @@ async def run(ctx,task):
         self.assertNotIn("trace", summary)
         self.assertNotIn("message", summary)
         job = self.run_cli("job", "show", "1")
-        self.assertEqual(job["state"], "unknown")
+        self.assertEqual(job["state"], "waiting")
+        self.assertEqual(job["reasons"], ["child"])
+        self.assertEqual(job["decision_guidance"]["next_jobs"], [2])
         self.assertEqual(job["execution_result"], "failed")
         self.assertEqual(job["last_fault"], summary)
         self.assertEqual(self.run_cli("job", "show", "2")["state"], "approval")
@@ -71,6 +73,22 @@ async def run(ctx,task):
         self.assertNotIn("never-save-me", json.dumps(detail))
         with connect(self.org) as db:
             self.assertEqual(db.db.execute("select count(*) from workflow_faults").fetchone()[0], 1)
+
+    def test_last_child_closes_failed_parent(self):
+        self.launch("""async def run(ctx,task):
+    await ctx.instruct("reviewer",task)
+    await ctx.instruct("reviewer",task,source="new")
+    raise ValueError("検収失敗")
+""")
+        for child, choice, expected in [(2, "reject", "waiting"), (3, "accept", "failed")]:
+            self.run_cli(
+                "workflow", "decide", str(child), choice, "--by", "secretary", "--reason", "checked"
+            )
+            job = self.run_cli("job", "show", "1")
+            self.assertEqual(job["state"], expected)
+            self.assertEqual(job["execution_result"], "failed")
+        self.assertEqual(job["reasons"], [])
+        self.assertEqual(job["events"][-1]["kind"], "children_closed")
 
     def test_no_stage(self):
         r = self.launch("""async def run(ctx,task):

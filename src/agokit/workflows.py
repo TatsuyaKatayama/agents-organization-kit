@@ -763,7 +763,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             from .reconciliation import has_unresolved_effects
 
             uncertain = not isinstance(exc, Exception) or has_unresolved_effects(db, job)
-            state = "unknown" if uncertain or db.has_open_children(job) else "failed"
+            state = "unknown" if uncertain else "waiting" if db.has_open_children(job) else "failed"
             db._record(
                 job,
                 ctx.session,
