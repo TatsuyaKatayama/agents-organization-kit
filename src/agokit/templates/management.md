@@ -17,7 +17,7 @@ description: agokit の秘書が案件の開始、委託、進捗確認、異常
 ## 進捗と異常
 
 - 常時監視は本体に任せる。承認、異常、照会時に service show と service events を使う。会話は session history --project 案件 --after 既読ID で絞り、必要な場合だけ --body を付ける。
-- approval は承認待ち。job show の work_result と必要な提出物を照合する。子の完了、監査合格、オーナー承認を区別する。異常は実行ID、最後の確定状態、必要な判断を報告し、勝手に再開しない。denied は送信前拒否、unknown は結果不明。元の処理を照合するまで再送しない。
+- approval は承認待ち。WFは job show の decision_guidance.next_jobs を確認し、末端から順に決裁する。job show の work_result と必要な提出物を照合する。子の完了、監査合格、オーナー承認を区別する。異常は実行ID、最後の確定状態、必要な判断を報告し、勝手に再開しない。denied は送信前拒否、unknown は結果不明。元の処理を照合するまで再送しない。
 - 成果物を受入条件と照合し、結果・残件・消費を報告する。終了依頼時は未完了の仕事を確認し stop と status で停止を確認する。外部計算の停止は別途確認する。
 
 ## 成果の引渡し

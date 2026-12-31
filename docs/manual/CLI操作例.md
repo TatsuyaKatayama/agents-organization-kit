@@ -395,6 +395,7 @@ agokit job list --project demo
 `request → review → ACP担当者` の三階層でジョブを作ります。`teams/demo.yaml` の
 `members` は役割と配置の対応、`proposers` は起案可能な役割、`approver` は決裁者です。
 現場の reviewer が起案した場合、秘書が出力を確認し、末端から順に以下のように採否を記録します。
+`approval` でも未終了の子がある親は決裁できません。`agokit job show 2` の `decision_guidance` で、`blockers` のID・状態・理由と、`next_jobs` の決裁候補を確認します。`waiting_children` は子待ち、`blocked` は要照合、`candidate` は順序上の候補です。担当の権限と提出物を確認し、決裁後は親を再照会してください。
 番号は例です。却下は `reject` を指定します。子の判定は親の判定と別に記録します。
 
 ```console
