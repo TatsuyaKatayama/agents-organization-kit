@@ -12,4 +12,8 @@ project list で案件を探し、新規は project create。session list --proj
 
 - job show の work_result は担当の自己申告。completed、partial、blocked、waiting、unknown を通信終了と区別する。欠測だけで再送しない。JSON専用応答には末尾行を強制しない。
 
-- WF異常は job show / service show の last_fault を確認し、必要時だけ --detail。直前工程と原因を混同せず、障害ID・発生箇所・未決裁の子を報告。自動復旧・再送しない。
+## WF例外時だけ
+
+- job show と service show の last_fault を必要時だけ --detail で確認。execution_result は実行、state は決裁を含む。unknown は外部結果を先に照合。waiting で実行失敗なら decision_guidance で未終了の子を確認する。
+- 障害ID・箇所、確定事実と仮説、影響、完了分・再利用候補、未確定操作・子ID、対策と追加消費見込みを権限者に報告。不明は不明とし、本文や秘密を転記しない。自動決裁・再送・復旧をしない。
+- 許可後、子は末端から個別に扱う。失敗した親Python WFの条件が同一なら workflow run --retry 親ID を検討。WF・担当・チーム・定義・スキル・モデル・要求・入力内容・検収条件の一つでも変更なら新規WF。
