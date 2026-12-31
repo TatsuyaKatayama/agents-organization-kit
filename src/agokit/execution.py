@@ -122,6 +122,13 @@ class ExecutionContext:
         ):
             raise ValueError("親子ジョブの関係が不正です。")
 
+    @staticmethod
+    def stage(name, *, job=None):
+        """Optionally identify a local check and its related job."""
+        from .diagnostics import stage
+
+        return stage(name, job=job)
+
     def history(self) -> dict:
         """Detached metadata only. No business arguments, messages or authorization results."""
         return {**asdict(self), "deadline": self.deadline.isoformat()}

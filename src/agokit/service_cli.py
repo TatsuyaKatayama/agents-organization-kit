@@ -35,7 +35,9 @@ def register(commands):
     p.add_argument("--machine")
     command("library").add_argument("name", nargs="?")
     command("submit").add_argument("document", type=Path)
-    command("show").add_argument("key")
+    p = command("show")
+    p.add_argument("key")
+    p.add_argument("--detail", action="store_true", help="直近の障害の保護済み例外文と呼び出し経路")
     p = command("events")
     p.add_argument("project")
     p.add_argument("--after", type=int, default=0)
@@ -113,7 +115,7 @@ def manage(org, operation, **args):
             if operation == "events":
                 return q.events(**args)
             if operation == "show":
-                return q.show(key)
+                return q.show(key, detail=args.get("detail", False))
             if operation == "schedule":
                 if args["verb"] == "list":
                     return q.schedules()

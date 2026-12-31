@@ -102,7 +102,9 @@ class ServiceTests(OrganizationCase):
         result = self.run_cli("restart", "--force", "--generation", "1")
         self.assertEqual(result["service"]["state"], "ready")
         self.assertNotEqual(result["service"]["pid"], first["service"]["pid"])
-        self.assertEqual(self.run_cli("service", "show", "calc")["state"], "unknown")
+        stopped = self.run_cli("service", "show", "calc")
+        self.assertEqual(stopped["state"], "unknown")
+        self.assertEqual(stopped["last_fault"]["source"], "worker_interrupted")
 
     def test_interrupt_python(self):
         from examples.add_echo import add_echo
@@ -166,6 +168,8 @@ async def run(ctx, task):
             self.run_cli("service", "pause", "calc")
             held = self.wait("calc", "held")
             self.assertEqual(held["result"]["reason"], "pause")
+            self.assertEqual(held["last_fault"]["source"], "pause")
+            self.assertIn("exit_code", held["last_fault"])
             self.run_cli("service", "resume", "calc")
             result = self.wait("calc", "approval")["result"]
             self.assertEqual(result["state"], "approval", result)
@@ -238,6 +242,9 @@ async def run(ctx, task):
             self.assertTrue((self.dir / "external").exists())
             self.run_cli("service", "pause", "calc")
             self.wait("calc", "held")
+            stopped = self.run_cli("service", "show", "calc", "--detail")["last_fault"]
+            self.assertEqual(stopped["last_standard"]["event"], "start")
+            self.assertIn(stopped["last_standard"]["run"], stopped["unfinished_steps"])
             self.run_cli("service", "resume", "calc")
             result = self.wait("calc", "approval")["result"]
             self.assertEqual(result["state"], "approval", result)

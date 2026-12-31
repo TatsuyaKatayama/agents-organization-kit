@@ -94,9 +94,12 @@ class Queue:
         check(row, "依頼が見つかりません")
         return row
 
-    def show(self, key):
+    def show(self, key, *, detail=False):
+        from .diagnostics import lookup
+
         row = self.get(key)
         return {
+            **lookup(self.ledger, service=key, detail=detail),
             **{
                 k: row[k]
                 for k in ("id", "project", "generation", "state", "due", "updated", "cancel")
