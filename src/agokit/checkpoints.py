@@ -182,9 +182,8 @@ def retry(db, job, identity):
         or boundary["pending"]
         or identity.get("candidate")
         or identity.get("builtin")
-        or json.loads(boundary["identity"]) != identity
-        or json.loads(boundary["history"]).get("retry-config")
-        != (db.org.root.name if db.org.home else "local")
+        or json.loads(boundary["identity"])
+        != {**identity, "retry_config": db.org.root.name if db.org.home else "local"}
     ):
         raise ValueError(
             "同一条件で実行失敗が確定した親Python WFのみ再試行できます。変更時は新規WFを使用してください"
@@ -205,7 +204,9 @@ def retry(db, job, identity):
 
 def restore(db, job, identity, release):
     row = get(db, job)
-    if not row["pending"] or json.loads(row["identity"]) != identity:
+    stored = json.loads(row["identity"])
+    stored.pop("retry_config", None)
+    if not row["pending"] or stored != identity:
         raise ValueError("再開条件が一致しません")
     VersionManager(db).check(job, db._job(job)["current_attempt"])
     event = json.loads(row["pending"])
