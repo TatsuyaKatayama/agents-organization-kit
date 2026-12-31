@@ -11,3 +11,5 @@ project list で案件を探し、新規は project create。session list --proj
 - session list の最新の内部IDで `session resume 1 "続き"`。復元不能時だけ --handoff に共有可能な要約を渡し、新しい文脈と伝える。usage --session 1 で利用量を確認し、未報告分は不明とする。
 
 - job show の work_result は担当の自己申告。completed、partial、blocked、waiting、unknown を通信終了と区別する。欠測だけで再送しない。JSON専用応答には末尾行を強制しない。
+
+- WF異常は job show / service show の last_fault を確認し、必要時だけ --detail。直前工程と原因を混同せず、障害ID・発生箇所・未決裁の子を報告。自動復旧・再送しない。
