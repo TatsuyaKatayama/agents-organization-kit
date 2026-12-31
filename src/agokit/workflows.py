@@ -760,8 +760,17 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
     except BaseException as exc:
         with connect(ctx.org) as db:
             diagnostics.record(db, exc, "workflow", job=job)
-            state = "unknown" if db.has_open_children(job) else "failed"
-            db.update_job(job, ctx.session, state, note=type(exc).__name__)
+            from .reconciliation import has_unresolved_effects
+
+            uncertain = not isinstance(exc, Exception) or has_unresolved_effects(db, job)
+            state = "unknown" if uncertain or db.has_open_children(job) else "failed"
+            db._record(
+                job,
+                ctx.session,
+                "workflow_unknown" if uncertain else "workflow_error",
+                state,
+                note=type(exc).__name__,
+            )
         if isinstance(exc, (DependencyHold, continuity.ContinuationError)) or not isinstance(
             exc, Exception
         ):

@@ -267,6 +267,29 @@ class Ledger:
             raise ValueError(f"ジョブ {job} は存在しません。")
         return dict(row)
 
+    def execution_result(self, row):
+        """Project the current attempt only. Votes and diagnostic logs are not execution."""
+        if not self.version:
+            return "unknown"
+        event = self.db.execute(
+            """SELECT kind,state,reasons FROM events WHERE job=? AND attempt=?
+               AND (kind IN ('workflow_error','workflow_unknown')
+                    OR (kind IN ('updated','reconciliation') AND
+                    (state IN ('completed','failed','unknown','cancelled') OR
+                    (state='waiting' AND EXISTS(SELECT 1 FROM json_each(reasons) WHERE value='approval')))))
+               ORDER BY id DESC LIMIT 1""",
+            (row["id"], row["current_attempt"]),
+        ).fetchone()
+        if not event:
+            return (
+                row["state"]
+                if row["state"] not in ("approval", "completed", "failed")
+                else "unknown"
+            )
+        if event["kind"] == "workflow_error":
+            return "failed"
+        return "completed" if event["state"] == "waiting" else event["state"]
+
     def show_job(self, job, *, detail=False):
         from .diagnostics import lookup
         from .progress import report
@@ -291,6 +314,8 @@ class Ledger:
         flow = self.workflow_owner(job)
         if flow:
             from .coordination import decision_guidance, policy
+
+            result["execution_result"] = self.execution_result(result)
 
             if self.version and result["state"] == "approval":
                 result["decision_guidance"] = decision_guidance(self, result)
