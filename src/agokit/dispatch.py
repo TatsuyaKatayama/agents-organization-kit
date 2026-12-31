@@ -1,6 +1,7 @@
 """One ACP turn per CLI invocation. No transaction spans a network or process wait."""
 
 import asyncio
+import sys
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -449,6 +450,10 @@ async def ask(
             raise ValueError(f"ジョブ {job}: ACP 通信に失敗しました ({reason})。{tip}") from exc
         finally:
             with connect(org) as ledger:
+                if reason != "end_turn" and (failure := sys.exception()) is not None:
+                    from .diagnostics import record
+
+                    record(ledger, failure, "acp", job=job)
                 calls = client.calls.summary(state == "cancelled")
                 usage.save(
                     ledger,

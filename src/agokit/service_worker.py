@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 
+from . import diagnostics
 from .execution import OnHold
 from .intake import abandoned, activity, claim_file
 from .ledger import connect, read_only
@@ -111,29 +112,38 @@ def ensure(org, generation):
 
 
 def recover_runs(q):
-    for row in q.db.execute("SELECT id FROM service_runs WHERE state='running'").fetchall():
+    for row in q.db.execute("SELECT id,resume FROM service_runs WHERE state='running'").fetchall():
+        diagnostics.record(
+            q.ledger, InterruptedError(), "worker_interrupted", job=row["resume"], service=row["id"]
+        )
         q.move(row["id"], "unknown", {"reason": "worker interrupted", "evidence_required": True})
 
 
 def work(org, generation, key):
     from .service_runtime import execute
 
+    failure = None
+
     try:
         with read_only(org) as db:
             row = dict(db.db.execute("SELECT * FROM service_runs WHERE id=?", (key,)).fetchone())
             OperationService(db).require_open(generation)
-        with activity(org, "service", [key, generation]):
+        with activity(org, "service", [key, generation]), diagnostics.target(service=key):
             result = asyncio.run(execute(org, row))
             encode(result)
     except OnHold as exc:
+        failure = exc
         result = {"state": "held", "reason": str(exc)}
     except Exception as exc:  # noqa: BLE001 - isolate uncertain external effects
+        failure = exc
         result = {"state": "unknown", "reason": type(exc).__name__}
     with connect(org) as db:
         q = Queue(db)
         current = q.get(key)
         if current["generation"] != generation or current["state"] != "running":
             return
+        if failure is not None:
+            diagnostics.record(db, failure, "service", service=key, job=current["resume"])
         state = result["state"]
         if state == "approval" and json.loads(current["request"])["procedure"].startswith(
             "workflow/"
@@ -243,11 +253,21 @@ def supervised(org, generation, key):
                         q = Queue(db)
                         row = q.get(key)
                         if row["generation"] == generation and row["state"] == "running":
+                            diagnostics.record(
+                                db,
+                                InterruptedError(),
+                                "pause",
+                                service=key,
+                                job=row["resume"],
+                                exit_code=child.exitcode,
+                            )
                             interrupted(db, child.pid, row["resume"])
                             q.move(key, "held", {"reason": "pause", "job": row["resume"]})
                     return
         if child.exitcode:
-            raise RuntimeError("ワークフロープロセス異常終了")
+            error = ChildProcessError("ワークフロープロセス異常終了")
+            error.exit_code = child.exitcode
+            raise error
     finally:
         child.join()
         with _spawn_lock:
@@ -265,10 +285,19 @@ def serve(org, generation):
                 for future in list(active):
                     if future.done():
                         key = active.pop(future)
-                        if future.exception():
+                        if (failure := future.exception()) is not None:
                             with connect(org) as db:
                                 q = Queue(db)
-                                if q.get(key)["state"] == "running":
+                                row = q.get(key)
+                                if row["state"] == "running":
+                                    diagnostics.record(
+                                        db,
+                                        failure,
+                                        "worker",
+                                        job=row["resume"],
+                                        service=key,
+                                        exit_code=getattr(failure, "exit_code", None),
+                                    )
                                     q.move(key, "unknown", {"reason": "worker failed"})
                 keys = iteration(org, generation, token, first, 4 - len(active))
                 if keys is FORCE_EXIT:

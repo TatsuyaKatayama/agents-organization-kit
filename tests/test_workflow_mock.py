@@ -67,6 +67,15 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         fn, lines = checked(src)
         return await simulate(fn, Fixture(TEAM, mode, case=case), lines)
 
+    async def test_stage(self):
+        src = """async def run(ctx, task):
+    with ctx.stage("検収",job=1):
+        return "done"
+"""
+        self.assertEqual((await self.trial("pass", src))["terminal"], "done")
+        with self.assertRaises(ValueError):
+            checked(src.replace('ctx.stage("検収",job=1)', "task"))
+
     async def test_loop(self):
         result = await self.trial("revise_then_pass")
         self.assertEqual(

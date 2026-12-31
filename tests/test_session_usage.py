@@ -98,6 +98,9 @@ class ContinuationTest(OrganizationCase):
     def test_unsupported_requires_explicit_handoff(self):
         self.first("none")
         self.assertIn("--handoff", self.resume(error=True))
+        fault = self.run_cli("job", "show", "2", "--detail")["last_fault"]
+        self.assertEqual(fault["source"], "acp")
+        self.assertEqual(fault["exception"], "RestoreUnsupported")
         response = self.resume("--handoff", "引き継ぎ用の条件")
         self.assertIn("引き継ぎ用の条件", response["response"])
         self.assertEqual(response["mode"], "handoff")

@@ -267,10 +267,12 @@ class Ledger:
             raise ValueError(f"ジョブ {job} は存在しません。")
         return dict(row)
 
-    def show_job(self, job):
+    def show_job(self, job, *, detail=False):
+        from .diagnostics import lookup
         from .progress import report
 
         result = self._job(job)
+        result.update(lookup(self, job=job, detail=detail))
         turn = self.db.execute("SELECT usage FROM acp_turns WHERE job=?", (job,)).fetchone()
         if turn:
             result["work_result"] = json.loads(turn[0] or "{}").get("work_result", "unknown")

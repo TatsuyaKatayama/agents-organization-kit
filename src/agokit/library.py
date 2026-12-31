@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from . import conversation, dialogue
+from . import conversation, diagnostics, dialogue
 from .execution import OnHold
 from .mediation import ContactDenied, Denied
 from .output_probe import valid_path
@@ -103,7 +103,7 @@ class Step:
         if old is not None:
             return old
         try:
-            with dialogue.stage(step, op):
+            with dialogue.stage(step, op), diagnostics.stage(op):
                 result = await fn(params, digest([self.key, step]))
             if not isinstance(result, dict):
                 raise TypeError("操作結果がありません")
@@ -193,6 +193,10 @@ def library_version(sources):
     return digest([RELEASE, sources]) if sources else RELEASE
 
 
+class InvalidOverride(OnHold):
+    """Public error with no exception payload from user code."""
+
+
 def implementation(name, sources):
     if name not in sources:
         return DEFINITIONS[name]
@@ -205,7 +209,9 @@ def implementation(name, sources):
         require(inspect.iscoroutinefunction(fn), "async def run(ctx) が必要です")
         return fn
     except Exception as exc:
-        raise OnHold(f"{filename} の読み込み失敗。async def run(ctx) を確認してください") from exc
+        raise InvalidOverride(
+            f"{filename} の読み込み失敗。async def run(ctx) を確認してください"
+        ) from exc
 
 
 class WorkflowLibrary:
@@ -231,6 +237,7 @@ class WorkflowLibrary:
         self.clock = clock
         self.interrupted_acp = frozenset()
         self.dispatch_error = None
+        self.failure = None
 
     def check(self, actor, op, data):
         require(
@@ -283,7 +290,8 @@ class WorkflowLibrary:
         ):
             conversation.workflow(self.journal, "start")
             try:
-                result = await self._perform(key, name, inputs)
+                with diagnostics.stage(name):
+                    result = await self._perform(key, name, inputs)
             except (Exception, asyncio.CancelledError):
                 conversation.workflow(self.journal, "finish", state="unknown")
                 raise
@@ -303,6 +311,7 @@ class WorkflowLibrary:
 
     async def _perform(self, key, name, inputs):
         ctx = Step(self, key, inputs)
+        failure = None
         try:
             result = await implementation(name, self.sources)(ctx)
             require(isinstance(result, dict), "標準手順の戻り値には辞書が必要です")
@@ -313,8 +322,10 @@ class WorkflowLibrary:
             encode(result)
             result.setdefault("state", "completed")
         except Unknown as exc:
+            failure = exc
             result = {"state": "unknown", "step": str(exc)}
         except (OnHold, OSError) as exc:
+            failure = exc
             result = {"state": "held", "reason": str(exc)}
             from .continuity import ContinuationError
 
@@ -323,7 +334,21 @@ class WorkflowLibrary:
         except ContactDenied as exc:
             result = {"state": "failed", "reason": str(exc), "dispatch": "denied"}
         except (Denied, ValueError, TypeError, KeyError, AttributeError) as exc:
+            failure = exc
             result = {"state": "failed", "reason": str(exc)}
+        if (
+            failure is not None
+            and name in self.sources
+            and "reason" in result
+            and not isinstance(failure, InvalidOverride)
+        ):
+            result["reason"] = diagnostics.protected_message(failure) or type(failure).__name__
+        if failure is not None and self.journal:
+            from .ledger import connect
+
+            self.failure = failure
+            with connect(self.journal[0]) as ledger:
+                diagnostics.record(ledger, failure, "standard")
         if "run" in result and result["run"] != key:
             result["child"] = result["run"]
         result["run"] = key

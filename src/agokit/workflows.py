@@ -4,7 +4,7 @@ import json
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import checkpoints, continuity, coordination, directory
+from . import checkpoints, continuity, coordination, diagnostics, directory
 from .dependencies import DependencyHold, build, sha
 from .dependencies import check as dependency_check
 from .deployment import Deployment, definition
@@ -198,6 +198,8 @@ class Context:
     inherit: int | str | None = None
     sources: dict | None = None
 
+    stage = staticmethod(diagnostics.stage)
+
     def _current(self):
         current = _current_team(self.org, self.execution) if self.execution else self.team
         if self.plan:
@@ -345,17 +347,7 @@ class Context:
         )
 
     async def _simple(self, name, inputs, key, **options):
-        from .execution import OnHold
-
-        result = await self._standard(key or self._slot(), name, inputs, **options)
-        if result["state"] != "completed":
-            if result.get("code"):
-                code = result["code"]
-                raise continuity.ContinuationError(code, result["reason"].removeprefix(code + ": "))
-            raise OnHold(
-                result.get("reason") or f"{name} {result['state']} {result.get('step', '')}"
-            )
-        return result
+        return await self._standard(key or self._slot(), name, inputs, simple=True, **options)
 
     async def _ask(
         self,
@@ -461,6 +453,7 @@ class Context:
         check=None,
         transport=None,
         source=None,
+        simple=False,
     ):
         from .library_adapters import for_context
         from .service_runtime import context_policy
@@ -494,6 +487,17 @@ class Context:
         if lib.dispatch_error is not None:
             raise lib.dispatch_error
         checkpoints.boundary(self, f"after:{key}")
+        if simple and result["state"] != "completed":
+            from .execution import OnHold
+
+            if result.get("code"):
+                code = result["code"]
+                raise continuity.ContinuationError(
+                    code, result["reason"].removeprefix(code + ": ")
+                ) from lib.failure
+            raise OnHold(
+                result.get("reason") or f"{name} {result['state']} {result.get('step', '')}"
+            ) from lib.failure
         return result
 
     def note(self, text, artifact=None):
@@ -726,7 +730,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             )
             return entry(GeneratedContext(inner, manifest) if manifest else inner, task)
 
-        with continuity.activate(scope_id):
+        with continuity.activate(scope_id), diagnostics.target(job=job):
             result = await executor.execute(execution, invoke, task=task)
         if not isinstance(result, str):
             raise TypeError("ワークフローの戻り値は文字列にしてください。")
@@ -755,6 +759,7 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
             }
     except BaseException as exc:
         with connect(ctx.org) as db:
+            diagnostics.record(db, exc, "workflow", job=job)
             state = "unknown" if db.has_open_children(job) else "failed"
             db.update_job(job, ctx.session, state, note=type(exc).__name__)
         if isinstance(exc, (DependencyHold, continuity.ContinuationError)) or not isinstance(

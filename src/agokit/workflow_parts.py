@@ -119,6 +119,8 @@ def parts(org, query="", detail=None):
 # No imports, unbounded loops, object traversal, decorators or arbitrary calls.
 _ALLOWED = (
     ast.Module,
+    ast.With,
+    ast.withitem,
     ast.AsyncFunctionDef,
     ast.arguments,
     ast.arg,
@@ -185,8 +187,19 @@ def checked(data):
         raise ValueError("模擬対象は async def run(ctx, task) のみです")
     bound = 1
     awaited = {n.value for n in ast.walk(fn) if isinstance(n, ast.Await)}
+    stages = {n.context_expr for n in ast.walk(fn) if isinstance(n, ast.withitem)}
     for node in ast.walk(tree):
         ok = isinstance(node, _ALLOWED)
+        if isinstance(node, ast.withitem):
+            call = node.context_expr
+            ok = (
+                node.optional_vars is None
+                and isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Attribute)
+                and call.func.attr == "stage"
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "ctx"
+            )
         if isinstance(node, ast.ExceptHandler):
             ok = (
                 isinstance(node.type, ast.Name)
@@ -199,7 +212,7 @@ def checked(data):
             ok = isinstance(node.value, ast.Name) and (
                 (
                     node.value.id == "ctx"
-                    and node.attr in _METHODS
+                    and node.attr in _METHODS | {"stage"}
                     and isinstance(node.ctx, ast.Load)
                 )
                 or (
@@ -220,6 +233,12 @@ def checked(data):
                 "json",
             )
         if isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "stage"
+                and node not in stages
+            ):
+                raise ValueError("ctx.stage は with で使用してください")
             ok = isinstance(node.func, ast.Attribute) or (
                 isinstance(node.func, ast.Name) and node.func.id in ("range", "ValueError", "str")
             )
@@ -265,6 +284,8 @@ def checked(data):
 
 
 class Fixture:
+    stage = staticmethod(Context.stage)
+
     def __init__(self, group, branch, role="secretary", case=None, plan=None):
         self.plan = plan
         self.trace = PathTrace(branch, case or {})

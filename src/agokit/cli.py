@@ -232,6 +232,9 @@ def parser():
     listing.add_argument("--state", choices=(*STATES, "waiting", "suspended"))
     listing.set_defaults(action="jobs")
     show = jobs.add_parser("show", help="子ジョブと履歴を表示")
+    show.add_argument(
+        "--detail", action="store_true", help="直近の障害の保護済み例外文と呼び出し経路"
+    )
     show.set_defaults(action="show_job")
     attach = jobs.add_parser("attach", help="セッションを追加")
     attach.set_defaults(action="attach")
