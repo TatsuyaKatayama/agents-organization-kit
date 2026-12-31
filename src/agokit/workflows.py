@@ -658,14 +658,13 @@ async def _run_step(ctx, name, task, subtask, resume=None, release="", builtin=F
                 checkpoints.restore(db, job, identity, release)
             db.attach(job, ctx.session)
         else:
+            stored = dict(identity)
+            if ctx.job is None and not builtin:
+                stored["retry_config"] = ctx.org.root.name if ctx.org.home else "local"
             db.db.execute(
                 "INSERT INTO workflow_boundaries(job,identity) VALUES(?,?)",
-                (job, json.dumps(identity)),
+                (job, json.dumps(stored)),
             )
-            if ctx.job is None and not builtin:
-                checkpoints.remember(
-                    db, job, "retry-config", ctx.org.root.name if ctx.org.home else "local"
-                )
             if manifest:
                 db.db.execute("""CREATE TABLE IF NOT EXISTS generated_runs(
                     job INTEGER PRIMARY KEY REFERENCES jobs, candidate TEXT NOT NULL)""")

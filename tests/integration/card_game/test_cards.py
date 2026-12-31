@@ -200,7 +200,9 @@ class CardTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     asyncio.run(execute(self.org, fault, "topdown"))
                 rows, sessions = trace(self.org, fault)
-                self.assertEqual([r["state"] for r in rows], [state, state])
+                self.assertEqual(
+                    [r["state"] for r in rows], ["waiting" if fault == "exit" else "failed", state]
+                )
                 self.assertTrue(all(s["closed_at"] for s in sessions))
                 self.assertFalse((self.org.workspace(fault) / "selection.json").exists())
 
