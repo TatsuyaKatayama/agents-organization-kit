@@ -14,7 +14,6 @@ from acp import PROTOCOL_VERSION, spawn_agent_process
 from . import hosts, models, wsl
 from .dispatch import ActivityClient
 from .harness import codex_notifications, launch_at, new_session
-from .metering import bounded_prompt
 from .planning import fingerprint
 
 ANSWER = "AGOKIT_OK"
@@ -113,7 +112,7 @@ async def probe(target, mode, mark_prompt, *, requested=None, setup_text=None, a
                 return True
             text = setup_text or f"Reply with only {ANSWER}"
             org, event = mark_prompt(client, text)
-            response = await bounded_prompt(client, conn, text, org, event)
+            response = await client.prompt(conn, text, org, event)
             return (
                 not client.usage["model"].get("mismatch")
                 and not client.permission_ambiguous
@@ -184,14 +183,13 @@ async def probe_workspace(org, target, project, trial, *, read_only=False, asset
                 raise ValueError("モデル不一致")
 
             async def turn(text):
-                client.chunks.clear()
                 client.meter = Meter()
                 event = "workspace:" + uuid4().hex
                 with connect(org) as db:
                     client.usage["characters"] = client.meter.begin(
                         db, target.name, event, project, text
                     )
-                result = await bounded_prompt(client, conn, text, org, event)
+                result = await client.prompt(conn, text, org, event)
                 if client.denied:
                     raise PermissionError
                 if result.stop_reason != "end_turn" or client.usage["model"].get("mismatch"):

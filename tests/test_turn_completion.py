@@ -117,6 +117,27 @@ class TurnCompletionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.client.chunks)
         self.assertTrue(self.client.meter.overflow.is_set())
 
+    async def test_probe_resets_between_prompts(self):
+        from agokit.probes import ProbeClient
+
+        client = ProbeClient(None, None, None)
+
+        async def prompt(c, conn, text, org, event):
+            self.assertTrue(c.attempted)
+            if text == "first":
+                add(c, "note")
+                c.tool_count += 1
+            add(c, text)
+            return SimpleNamespace(stop_reason="end_turn")
+
+        with patch("agokit.dispatch.bounded_prompt", prompt):
+            await client.prompt(None, "first", None, "a")
+            self.assertEqual(client.progress, ["note"])
+            await client.prompt(None, "second", None, "b")
+            self.assertEqual(client.chunks, ["second"])
+            self.assertEqual(client.progress, [])
+            self.assertEqual(client.selection["tool_calls"], 0)
+
     async def test_cleanup(self):
         for code, error, warning in [
             (0, ProcessLookupError, None),
