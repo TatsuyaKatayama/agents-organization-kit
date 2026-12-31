@@ -100,6 +100,20 @@ class ActivityClient:
         self.previous = kind
         self.last_sample = monotonic()
 
+    async def prompt(self, conn, text, org, event):
+        # Business calls and multi-turn probes share the same turn boundaries.
+        self.chunks.clear()
+        self.messages.clear()
+        self.phases.clear()
+        self.last_tool.clear()
+        self.progress.clear()
+        self.selection.clear()
+        self.tool_count = 0
+        self.attempted = True
+        result = await bounded_prompt(self, conn, text, org, event)
+        self.select_answer()
+        return result
+
     def receive_text(self, update):
         before = len(self.chunks)
         self.meter.accept(update.content.text, self.chunks)
@@ -301,9 +315,7 @@ async def _turn(client, deployment, cwd, task, connected):
                 restricted=client.restricted,
                 role=client.route_role,
             )
-        client.attempted = True
-        result = await bounded_prompt(client, conn, prompt, client.org, event)
-        client.select_answer()
+        result = await client.prompt(conn, prompt, client.org, event)
         if client.usage["model"].get("mismatch"):
             client.chunks.clear()
             return "model_changed"
