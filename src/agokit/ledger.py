@@ -288,8 +288,10 @@ class Ledger:
             result["reasons"] = self.reasons(job, result["current_attempt"])
         flow = self.workflow_owner(job)
         if flow:
-            from .coordination import policy
+            from .coordination import decision_guidance, policy
 
+            if self.version and result["state"] == "approval":
+                result["decision_guidance"] = decision_guidance(self, result)
             result["workflow"] = dict(flow)
             result["decision_policy"] = policy(self, job, flow)
             result["approvals"] = self.rows("SELECT * FROM approvals WHERE job=? ORDER BY id", job)
@@ -397,12 +399,22 @@ class Ledger:
             (job,),
         ).fetchone()
 
+    def open_children(self, job):
+        return self.db.execute(
+            """SELECT id,state,current_attempt FROM jobs WHERE parent=? AND parent_attempt=(
+               SELECT current_attempt FROM jobs WHERE id=?) AND state NOT IN (?,?,?) ORDER BY id""",
+            (job, job, *FINAL),
+        )
+
     def has_open_children(self, job):
+        return self.open_children(job).fetchone() is not None
+
+    def has_required_wait(self, job, attempt):
         return (
             self.db.execute(
-                """SELECT 1 FROM jobs WHERE parent=? AND parent_attempt=(
-                   SELECT current_attempt FROM jobs WHERE id=?) AND state NOT IN (?,?,?)""",
-                (job, job, *FINAL),
+                """SELECT 1 FROM waits WHERE job=? AND attempt=? AND required
+               AND resolved_at IS NULL AND target<>'workflow'""",
+                (job, attempt),
             ).fetchone()
             is not None
         )
@@ -417,14 +429,7 @@ class Ledger:
             raise ValueError("待機条件の解消・再開・照合が必要です。")
         if row["state"] == "approval" and state not in FINAL and state != "approval":
             raise ValueError("承認待ちの結果を確定してください。")
-        if (
-            row["state"] == "approval"
-            and self.db.execute(
-                """SELECT 1 FROM waits WHERE job=? AND attempt=? AND required
-               AND resolved_at IS NULL AND target<>'workflow'""",
-                (job, row["current_attempt"]),
-            ).fetchone()
-        ):
+        if row["state"] == "approval" and self.has_required_wait(job, row["current_attempt"]):
             raise ValueError("すべての必須条件の解消が必要です。")
         if row["state"] in ("approval", "unknown") and self.workflow_owner(job) and not decision:
             raise ValueError("ワークフローの判定には workflow decide を使ってください。")

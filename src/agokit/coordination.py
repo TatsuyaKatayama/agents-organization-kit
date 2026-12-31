@@ -144,6 +144,52 @@ def reconcile(org, job, role, outcome, evidence):
         return result
 
 
+def _decision_block(db, item, children):
+    from .permissions import PermissionManager
+
+    job, state, attempt = item["id"], item["state"], item["current_attempt"]
+    if state != "approval":
+        reason = {
+            "unknown": "結果の照合が必要",
+            "running": "実行中",
+            "pending": "実行待ち",
+            "suspended": "中断中",
+        }.get(state, "待機中")
+        waits = db.reasons(job, attempt)
+        return reason + (" (" + ", ".join(waits) + ")" if waits else "")
+    if children:
+        return "子ジョブ待ち"
+    try:
+        PermissionManager(db).check_state(job)
+    except ValueError as exc:
+        return str(exc)
+    if db.has_required_wait(job, attempt):
+        return "必須条件の解消が必要"
+    return None
+
+
+def decision_guidance(db, row):
+    """Show ordering only. Voter authority and evidence are checked when voting."""
+    blockers, candidates = [], []
+    pending = list(db.open_children(row["id"]))
+    if not pending:
+        reason = _decision_block(db, row, pending)
+        if not reason:
+            return {"status": "candidate", "blockers": [], "next_jobs": [row["id"]]}
+        return {"status": "blocked", "reason": reason, "blockers": [], "next_jobs": []}
+
+    # Include all open branches of the current attempt, even below a waiting parent.
+    for item in pending:
+        job = item["id"]
+        children = list(db.open_children(job))
+        pending.extend(children)
+        reason = _decision_block(db, item, children)
+        if not reason:
+            candidates.append(job)
+        blockers.append({"job": job, "state": item["state"], "reason": reason or "決裁待ち"})
+    return {"status": "waiting_children", "blockers": blockers, "next_jobs": candidates}
+
+
 def vote(org, job, role, accepted, reason, parent=None):
     from .decisions import ApprovalManager, ApprovalTarget
     from .permissions import PermissionManager
@@ -164,7 +210,12 @@ def vote(org, job, role, accepted, reason, parent=None):
         if parent is not None and row["parent"] != parent:
             raise ValueError("対象ワークフローの子ジョブではありません。")
         if db.has_open_children(job):
-            raise ValueError("決裁権と未終了の子ジョブを確認してください。")
+            guide = decision_guidance(db, row)
+            details = "、".join(
+                f"{b['job']} ({b['state']}: {b['reason']})" for b in guide["blockers"]
+            )
+            targets = ", ".join(map(str, guide["next_jobs"])) or "なし"
+            raise ValueError(f"未終了の子ジョブ: {details}。次の決裁候補: {targets}。")
         target = ApprovalTarget.workflow(db, job, rule, require_files=accepted)
         manager = ApprovalManager(db)
         request = manager.request_approval(target)

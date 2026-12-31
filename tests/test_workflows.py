@@ -53,12 +53,36 @@ class WorkflowTest(OrganizationCase):
     def test_bottom_up(self):
         self.execute(role="reviewer")
         self.assertEqual(self.run_cli("job", "show", "1")["workflow"]["proposer"], "reviewer")
-        self.decide(3, role="reviewer", error=True)
-        self.decide(1, error=True)
+        self.assertNotIn("決裁候補", self.decide(3, role="reviewer", error=True))
+        guide = self.run_cli("job", "show", "1")["decision_guidance"]
+        self.assertEqual(guide["status"], "waiting_children")
+        self.assertEqual([b["job"] for b in guide["blockers"]], [2, 3])
+        error = self.decide(1, error=True)
+        self.assertIn("2 (approval: 子ジョブ待ち)", error)
+        self.assertIn("次の決裁候補: 3", error)
         self.run_cli("job", "update", "3", "completed", "--session", "1", error=True)
         for job in (3, 2, 1):
+            root = self.run_cli("job", "show", "1")["decision_guidance"]
+            self.assertEqual(root["next_jobs"], [job])
+            leaf = self.run_cli("job", "show", str(job))["decision_guidance"]
+            self.assertEqual(leaf["status"], "candidate")
+            self.assertEqual(leaf["blockers"], [])
             self.decide(job)
         self.assertEqual(self.run_cli("status")["jobs"], {"completed": 3})
+
+    def test_no_vote_for_unknown_or_previous_attempt(self):
+        from agokit.ledger import connect
+        from agokit.organization import Organization
+
+        self.execute(role="reviewer")
+        org = Organization.load(self.root)
+        with connect(org) as db:
+            db.db.execute("UPDATE jobs SET state='unknown' WHERE id=3")
+            guide = db.show_job(1)["decision_guidance"]
+            self.assertEqual(guide["next_jobs"], [])
+            self.assertIn("照合", guide["blockers"][-1]["reason"])
+            db.db.execute("UPDATE jobs SET parent_attempt=0 WHERE id=3")
+            self.assertEqual(db.show_job(1)["decision_guidance"]["next_jobs"], [2])
 
     def test_denied_and_cycles(self):
         self.execute(role="unlisted", error=True)
