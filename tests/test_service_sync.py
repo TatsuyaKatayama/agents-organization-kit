@@ -105,6 +105,7 @@ class ServiceSyncTests(OrganizationCase):
     def test_reject(self):
         job = self.launch()["result"]["job"]
         self.vote(job, "reject")
+        self.assertEqual(self.run_cli("job", "show", str(job))["execution_result"], "completed")
         self.assertEqual(self.show()["state"], "failed")
         self.assertEqual(self.show()["result"]["outcome"], "rejected")
 

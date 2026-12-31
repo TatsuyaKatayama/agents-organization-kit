@@ -55,6 +55,7 @@ async def run(ctx,task):
         self.assertNotIn("message", summary)
         job = self.run_cli("job", "show", "1")
         self.assertEqual(job["state"], "unknown")
+        self.assertEqual(job["execution_result"], "failed")
         self.assertEqual(job["last_fault"], summary)
         self.assertEqual(self.run_cli("job", "show", "2")["state"], "approval")
         detail = self.run_cli("job", "show", "1", "--detail")["last_fault"]
