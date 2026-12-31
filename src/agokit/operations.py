@@ -219,7 +219,7 @@ class OperationService:
             if installed(self.db):
                 q = Queue(self.ledger)
                 for run in self.db.execute(
-                    "SELECT * FROM service_runs WHERE state IN ('waiting','held','unknown')"
+                    "SELECT * FROM service_runs WHERE state IN ('waiting','approval','held','unknown')"
                 ).fetchall():
                     req = json.loads(run["request"])
                     q.emit(

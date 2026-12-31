@@ -191,6 +191,16 @@ class JobManager:
             reasons=reasons,
             stop_requested=attempt["stop_requested"],
         )
+        if row["parent"] is None and row["state"] == "approval" and state in (*FINAL, "unknown"):
+            from .service_queue import Queue, installed
+
+            if installed(self.db):
+                run = self.db.execute(
+                    "SELECT * FROM service_runs WHERE state='approval' AND resume=? AND project=?",
+                    (job, row["project"]),
+                ).fetchone()
+                if run:
+                    Queue(self.ledger).workflow_result(run, json.loads(run["result"]))
         if state == "failed" and row["parent"] and previous not in FINAL:
             parent = self.ledger._job(row["parent"])
             self.record(

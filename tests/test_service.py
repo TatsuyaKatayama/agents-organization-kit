@@ -167,7 +167,7 @@ async def run(ctx, task):
             held = self.wait("calc", "held")
             self.assertEqual(held["result"]["reason"], "pause")
             self.run_cli("service", "resume", "calc")
-            result = self.wait("calc", "held")["result"]
+            result = self.wait("calc", "approval")["result"]
             self.assertEqual(result["state"], "approval", result)
             self.assertEqual(held["result"]["job"], result["job"])
             self.assertNotEqual(result["response"], marker.read_text())
@@ -239,7 +239,7 @@ async def run(ctx, task):
             self.run_cli("service", "pause", "calc")
             self.wait("calc", "held")
             self.run_cli("service", "resume", "calc")
-            result = self.wait("calc", "held")["result"]
+            result = self.wait("calc", "approval")["result"]
             self.assertEqual(result["state"], "approval", result)
             prompt = (self.dir / "again").read_text(encoding="utf8")
             self.assertIn("外部操作の状況", prompt)

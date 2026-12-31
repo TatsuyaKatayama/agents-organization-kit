@@ -166,7 +166,7 @@ class Queue:
             "手順版が変わりました。再登録してください",
         )
 
-    def emit(self, key, kind, data):
+    def emit(self, key, kind, data, *, triggers=True):
         row = self.get(key)
         spec = json.loads(row["request"])
         project = row["project"]
@@ -198,7 +198,7 @@ class Queue:
             "INSERT INTO service_events(project,run,kind,at,data,notify) VALUES(?,?,?,?,?,?)",
             (project, key, kind, now, encode(data), int(notify)),
         ).lastrowid
-        if row["origin"] or kind in ("queued", "running"):
+        if not triggers or row["origin"] or kind in ("queued", "running"):
             return
         for hook in self.db.execute("SELECT * FROM service_triggers WHERE enabled=1").fetchall():
             rule = json.loads(hook["spec"])
@@ -268,17 +268,98 @@ class Queue:
             "after": rows[-1]["seq"] if rows else after,
         }
 
-    def move(self, key, state, result, due=None):
+    def move(self, key, state, result, due=None, *, triggers=True):
         self.db.execute("DELETE FROM service_pauses WHERE run=?", (key,))
         self.db.execute(
             "UPDATE service_runs SET state=?,result=?,due=?,updated=? WHERE id=?",
             (state, encode(result), due, self.clock(), key),
         )
-        self.emit(key, state, result)
+        self.emit(key, state, result, triggers=triggers)
+
+    def workflow_result(self, row, result, *, legacy=False, apply=True):
+        """Project the root outcome without invoking the workflow or its harness."""
+        from .reconciliation import has_unresolved_effects
+
+        key, job = row["id"], row["resume"]
+        spec = json.loads(row["request"])
+        check(
+            spec["procedure"].startswith("workflow/")
+            and result.get("state") == "approval"
+            and result.get("job") == job
+            and job is not None
+            and not row["cancel"],
+            "親WFの決裁待ち記録が必要です",
+        )
+        current = self.ledger._job(job)
+        owner = self.ledger.workflow_owner(job)
+        check(
+            current["project"] == row["project"] == spec["project"]
+            and current["parent"] is None
+            and owner
+            and owner["job"] == job
+            and spec["procedure"] == "workflow/" + owner["workflow"]
+            and spec["inputs"].get("team") == owner["team"]
+            and current["current_attempt"] == result.get("attempt", 1),
+            "依頼と親WFの案件・手順・チーム・試行が一致しません",
+        )
+        state = current["state"]
+        data = {**result, "state": state, "attempt": current["current_attempt"]}
+        if state in FINAL:
+            event = self.db.execute(
+                """SELECT id,kind FROM events WHERE job=? AND attempt=? AND state=?
+                   ORDER BY id DESC LIMIT 1""",
+                (job, current["current_attempt"], state),
+            ).fetchone()
+            check(
+                event
+                and not self.ledger.has_open_children(job)
+                and not has_unresolved_effects(self.ledger, job),
+                "親WFの確定記録を照合してください",
+            )
+            outcome = {"completed": "accepted", "failed": "rejected", "cancelled": "cancelled"}[
+                state
+            ]
+            if state != "cancelled" and event["kind"] != "decision":
+                check(not legacy and state == "failed", "決裁記録を確認できません")
+                outcome = "failed"
+            data.update(outcome=outcome, event=event["id"])
+        elif legacy:
+            raise ValueError("親WFが未確定です。決裁または照合が必要です")
+        elif state != "approval":
+            state = "unknown" if state == "unknown" else "held"
+            data.update(state=state, reason="親WFの状態を照合してください")
+        if apply:
+            self.move(key, state, data, triggers=not legacy)
+        return {"id": key, "job": job, "before": row["state"], "state": state, "applied": apply}
+
+    def sync(self, key, *, apply=False):
+        row = self.get(key)
+        check(row["state"] == "held", "旧形式の決裁保留だけが対象です")
+        check(
+            self.db.execute(
+                "SELECT count(*) FROM service_runs WHERE resume=?", (row["resume"],)
+            ).fetchone()[0]
+            == 1,
+            "親WFと依頼の対応が一意ではありません",
+        )
+        return self.workflow_result(
+            row, json.loads(row["result"] or "{}"), legacy=True, apply=apply
+        )
 
     def control(self, key, action, evidence=None, result=None):
         row = self.get(key)
         state = row["state"]
+        if action in ("resume", "cancel") and (
+            state == "approval"
+            or (
+                state == "held"
+                and json.loads(row["request"])["procedure"].startswith("workflow/")
+                and json.loads(row["result"] or "{}").get("state") == "approval"
+            )
+        ):
+            raise ValueError(
+                "親WFで決裁・取消を行い、旧形式の保留は service sync で照合してください"
+            )
         if action == "cancel":
             check(state not in (*FINAL, "unknown"), "取消不可または要照合")
             self.db.execute("UPDATE service_runs SET cancel=1 WHERE id=?", (key,))
