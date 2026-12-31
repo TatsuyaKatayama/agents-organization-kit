@@ -160,6 +160,29 @@ class ServiceSyncTests(OrganizationCase):
         self.run_cli("service", "resume", "run", error=True)
         self.assertEqual(self.counter.read_text(), "1")
 
+    def test_sync_after_reconciliation(self):
+        job = self.launch()["result"]["job"]
+        with connect(self.org) as db:
+            JobManager(db).record(job, None, "cancel", "unknown", actor="secretary")
+            Queue(db).move("run", "unknown", {"reason": "ValueError", "state": "unknown"})
+            with self.assertRaises(ValueError):
+                Queue(db).control("run", "confirmed", "proof")
+        self.run_cli(
+            "workflow",
+            "reconcile",
+            str(job),
+            "failed",
+            "--by",
+            "secretary",
+            "--evidence",
+            "verified",
+        )
+        self.assertEqual(self.run_cli("service", "sync", "run")["state"], "failed")
+        self.assertEqual(self.show()["state"], "unknown")
+        self.run_cli("service", "sync", "run", "--apply")
+        self.assertEqual(self.show()["result"]["outcome"], "failed")
+        self.assertEqual(self.counter.read_text(), "1")
+
     def test_other_holds(self):
         job = self.launch(legacy=True)["result"]["job"]
         self.vote(job)

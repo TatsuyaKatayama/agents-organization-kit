@@ -177,7 +177,7 @@ def current(db, job):
     require(row["pending"] and db._job(job)["state"] in ("waiting", "approval"))
     e = json.loads(row["pending"])
     require(e["kind"] in ("meeting", "approval"))
-    VersionManager(db).check(job, 1)
+    VersionManager(db).check(job, db._job(job)["current_attempt"])
     info = json.loads(row["identity"])
     org = db.org
     group = project_team(db, Team.load(org, info["team"]), info["project"])
@@ -209,7 +209,7 @@ def active_actions(db, job, role, event, agent, project):
 
     info = json.loads(cp.get(db, job)["identity"])
     require(info["candidate"])
-    VersionManager(db).check(job, 1)
+    VersionManager(db).check(job, db._job(job)["current_attempt"])
     group = project_team(db, Team.load(db.org, info["team"]), info["project"])
     require(config_version(db.org, group) == info["config"])
     manifest = release(db, info["name"])

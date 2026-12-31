@@ -231,7 +231,9 @@ class OperationService:
                             "state": run["state"],
                             "due": run["due"],
                             "monitor": req.get("monitor"),
-                            "recovery": "start" if run["state"] == "waiting" else "service show",
+                            "recovery": "start"
+                            if run["state"] == "waiting" and run["due"] is not None
+                            else "service show",
                             "reservation_run": run["id"],
                             "last": json.loads(run["result"] or "{}"),
                         },
@@ -283,7 +285,7 @@ class OperationService:
                 not force
                 and installed(self.db)
                 and self.db.execute(
-                    "SELECT 1 FROM service_runs WHERE state IN ('queued','running','waiting')"
+                    "SELECT 1 FROM service_runs WHERE state IN ('queued','running') OR (state='waiting' AND due IS NOT NULL)"
                 ).fetchone()
             ):
                 raise OnHold("受付済み・実行中・時間待ちの依頼があります。再起動を保留しました。")

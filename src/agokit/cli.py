@@ -136,7 +136,9 @@ def parser():
     from .gate_tools import register
 
     register(flows)
-    start.add_argument("--resume", type=int)
+    continuation = start.add_mutually_exclusive_group()
+    continuation.add_argument("--resume", type=int)
+    continuation.add_argument("--retry", type=int, help="条件不変の失敗した親Python WFを再試行")
     start.add_argument(
         "--inherit",
         type=lambda s: int(s) if s.isdecimal() else s,

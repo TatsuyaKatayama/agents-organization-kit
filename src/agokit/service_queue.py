@@ -178,7 +178,13 @@ class Queue:
         notify = (
             mode == "all"
             or (mode == "complete" and kind == "completed")
-            or (mode == "error" and kind in ("failed", "unknown", "held"))
+            or (
+                mode == "error"
+                and (
+                    kind in ("failed", "unknown", "held")
+                    or (kind == "waiting" and data.get("execution_result") == "failed")
+                )
+            )
         )
         now = self.clock()
         if notify and kind == "waiting":
@@ -287,11 +293,11 @@ class Queue:
         spec = json.loads(row["request"])
         check(
             spec["procedure"].startswith("workflow/")
-            and result.get("state") == "approval"
+            and result.get("state") in ("approval", "waiting", "unknown", "failed")
             and result.get("job") == job
             and job is not None
             and not row["cancel"],
-            "親WFの決裁待ち記録が必要です",
+            "親WFの決裁待ちまたは停止記録が必要です",
         )
         current = self.ledger._job(job)
         owner = self.ledger.workflow_owner(job)
@@ -307,6 +313,7 @@ class Queue:
         )
         state = current["state"]
         data = {**result, "state": state, "attempt": current["current_attempt"]}
+        data.pop("reason", None)
         if state in FINAL:
             event = self.db.execute(
                 """SELECT id,kind FROM events WHERE job=? AND attempt=? AND state=?
@@ -323,21 +330,45 @@ class Queue:
                 state
             ]
             if state != "cancelled" and event["kind"] != "decision":
-                check(not legacy and state == "failed", "決裁記録を確認できません")
+                check(
+                    state == "failed"
+                    and (
+                        not legacy
+                        or event["kind"] in ("reconciliation", "workflow_error", "children_closed")
+                    ),
+                    "決裁記録を確認できません",
+                )
                 outcome = "failed"
             data.update(outcome=outcome, event=event["id"])
-        elif legacy:
+        elif self.ledger.awaiting_children(current) and not legacy:
+            data.update(reason="child", execution_result="failed")
+        elif legacy and not (
+            row["state"] == "unknown"
+            and state == "approval"
+            and self.db.execute(
+                "SELECT 1 FROM events WHERE job=? AND attempt=? AND kind='reconciliation' AND state='approval'",
+                (job, current["current_attempt"]),
+            ).fetchone()
+        ):
             raise ValueError("親WFが未確定です。決裁または照合が必要です")
         elif state != "approval":
             state = "unknown" if state == "unknown" else "held"
             data.update(state=state, reason="親WFの状態を照合してください")
         if apply:
-            self.move(key, state, data, triggers=not legacy)
+            self.move(key, state, data, triggers=not legacy and result["state"] == "approval")
         return {"id": key, "job": job, "before": row["state"], "state": state, "applied": apply}
 
     def sync(self, key, *, apply=False):
         row = self.get(key)
-        check(row["state"] == "held", "旧形式の決裁保留だけが対象です")
+        result = json.loads(row["result"] or "{}")
+        if row["state"] == "unknown":
+            result = {"state": "unknown", "job": row["resume"], **result}
+            check(result["state"] == "unknown", "親WFの照合が必要です")
+        else:
+            check(
+                row["state"] == "held" and result.get("state") == "approval",
+                "決裁保留または照合済みの親WFが対象です",
+            )
         check(
             self.db.execute(
                 "SELECT count(*) FROM service_runs WHERE resume=?", (row["resume"],)
@@ -345,13 +376,24 @@ class Queue:
             == 1,
             "親WFと依頼の対応が一意ではありません",
         )
-        return self.workflow_result(
-            row, json.loads(row["result"] or "{}"), legacy=True, apply=apply
-        )
+        return self.workflow_result(row, result, legacy=True, apply=apply)
 
     def control(self, key, action, evidence=None, result=None):
         row = self.get(key)
         state = row["state"]
+        if (
+            state == "waiting"
+            and row["due"] is None
+            and json.loads(row["result"] or "{}").get("reason") == "child"
+        ):
+            raise ValueError("子ジョブの処理を先に完了してください")
+        if (
+            state == "unknown"
+            and row["resume"]
+            and not row["cancel"]
+            and json.loads(row["request"])["procedure"].startswith("workflow/")
+        ):
+            raise ValueError("親WFを照合し service sync で同期してください")
         if action in ("resume", "cancel") and (
             state == "approval"
             or (
