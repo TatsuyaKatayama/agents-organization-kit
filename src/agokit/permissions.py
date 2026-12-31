@@ -33,6 +33,8 @@ class PermissionManager:
         row, owner, rule = self._scope(job)
         if row["state"] == "unknown" or has_unresolved_effects(self.db, job):
             raise OnHold("未終了または結果不明の処理を照合してください。")
+        if self.db.awaiting_children(row):
+            raise OnHold("未終了の子ジョブを確認してください。親の失敗は子の終了後に確定します。")
         if row["state"] != "approval":
             raise ValueError("判定可能なワークフローのジョブを指定してください。")
         from .history import VersionManager

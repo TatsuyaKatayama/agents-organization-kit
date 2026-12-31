@@ -166,6 +166,12 @@ class JobManager:
                    AND resolved_at IS NULL""",
                 (at, state, job, number),
             )
+        if kind == "workflow_error" and state == "waiting":
+            self.db.execute(
+                """INSERT INTO waits(job,attempt,reason,target,required,started_at)
+                VALUES (?,?,'child','workflow:children',1,?)""",
+                (job, number, at),
+            )
         if state == "approval" and previous == "waiting":
             state = "waiting"
         if state == "approval":
@@ -201,11 +207,22 @@ class JobManager:
                 ).fetchone()
                 if run:
                     Queue(self.ledger).workflow_result(run, json.loads(run["result"]))
-        if state == "failed" and row["parent"] and previous not in FINAL:
+        if state in FINAL and row["parent"] and previous not in FINAL:
             parent = self.ledger._job(row["parent"])
-            self.record(
-                parent["id"], None, "child_failed", parent["state"], actor=actor, cause=event_id
-            )
+            if self.ledger.awaiting_children(parent):
+                if parent["current_attempt"] == row[
+                    "parent_attempt"
+                ] and not self.ledger.has_open_children(parent["id"]):
+                    outcome = (
+                        "unknown" if has_unresolved_effects(self.ledger, parent["id"]) else "failed"
+                    )
+                    self.record(
+                        parent["id"], None, "children_closed", outcome, actor="core", cause=event_id
+                    )
+            elif state == "failed":
+                self.record(
+                    parent["id"], None, "child_failed", parent["state"], actor=actor, cause=event_id
+                )
         if self.ledger.org.home and state != "running":
             from .operations import OperationService
 
@@ -230,6 +247,8 @@ class JobManager:
         if (attempt, revision) != (row["current_attempt"], row["revision"]):
             raise ValueError("試行または更新番号が古いため、状態を再取得してください。")
         self._live(row)
+        if self.ledger.awaiting_children(row) or options.get("target") == "workflow:children":
+            raise OnHold("失敗したWFの未終了の子ジョブを先に確認してください。")
         old = self.attempt(job, attempt)
         if has_unresolved_effects(self.ledger, job) or (
             row["state"] == "unknown" and action != "reconcile"
@@ -399,6 +418,8 @@ class JobManager:
         )
         for item in tree:
             job, n = item["id"], item["n"]
+            if self.ledger.awaiting_children(self.ledger._job(job)):
+                raise OnHold("失敗したWFの子ジョブを先に確認してください。")
             prior = self.attempt(job, n)["state"]
             if (
                 self.ledger.has_open_children(job)
