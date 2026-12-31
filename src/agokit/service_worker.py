@@ -135,6 +135,17 @@ def work(org, generation, key):
         if current["generation"] != generation or current["state"] != "running":
             return
         state = result["state"]
+        if state == "approval" and json.loads(current["request"])["procedure"].startswith(
+            "workflow/"
+        ):
+            # The vote may have committed after the workflow returned but before this write.
+            if current["cancel"]:
+                q.move(
+                    key, "held", {"reason": "取消要求を照合してください", "job": current["resume"]}
+                )
+            else:
+                q.workflow_result(current, result)
+            return
         if state == "held" and result.get("due") is not None:
             state = "waiting"
         if state == "waiting" and current["cancel"] and not row["cancel"]:

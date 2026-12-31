@@ -42,6 +42,9 @@ def register(commands):
     p.add_argument("--notifications", action="store_true")
     for name in ("pause", "resume", "cancel"):
         command(name).add_argument("key")
+    p = command("sync")
+    p.add_argument("key")
+    p.add_argument("--apply", action="store_true", help="決裁済みの旧形式保留を再実行せず確定する")
     p = command("reconcile")
     p.add_argument("key")
     p.add_argument("outcome", choices=("absent", "confirmed", "stopped"))
@@ -125,6 +128,8 @@ def manage(org, operation, **args):
                     "購読がありません",
                 )
                 return {"id": key, "enabled": False}
+            if operation == "sync":
+                return q.sync(key, apply=args["apply"])
             if operation == "reconcile":
                 return q.control(
                     key,

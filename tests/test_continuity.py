@@ -106,13 +106,13 @@ return reply['mode']"""
         self.assertEqual(self.flow(body)["response"], "resume")
 
     def test_schedule(self):
-        import asyncio
+        import json
 
         from agokit.ledger import connect
         from agokit.operations import OperationService
         from agokit.organization import Organization
         from agokit.service_queue import Queue
-        from agokit.service_runtime import execute
+        from agokit.service_worker import work
 
         Path("workflows/dialog.py").write_text(
             """async def run(ctx, task):
@@ -126,6 +126,7 @@ return reply['mode']"""
         org = Organization.load(self.root)
         with connect(org) as db:
             OperationService(db).start()
+            generation = OperationService(db).require_open()
         spec = {
             "schema": 1,
             "id": "dialog",
@@ -134,18 +135,52 @@ return reply['mode']"""
             "inputs": {"team": "demo", "task": "draft"},
             "inherit": "previous",
         }
+        with connect(org) as db:
+            Queue(db, clock=lambda: 0).schedule(
+                "daily",
+                "create",
+                {
+                    "request": spec,
+                    "rule": {
+                        "kind": "interval",
+                        "at": "1970-01-01T00:00:10Z",
+                        "seconds": 10,
+                        "missed": "latest",
+                    },
+                },
+            )
         for i, expected in enumerate(("new", "resume")):
-            key = "slot:" + str(i)
             with connect(org) as db:
-                queue = Queue(db)
-                queue.enqueue(spec, schedule="daily", internal=key)
+                queue = Queue(db, clock=lambda i=i: 10 * (i + 1))
+                queue.tick()
+                (key,) = db.db.execute(
+                    "SELECT id FROM service_runs WHERE state='queued'"
+                ).fetchone()
                 queue.move(key, "running", {})
+            work(org, generation, key)
+            with connect(org) as db:
+                queue = Queue(db, clock=lambda i=i: 10 * (i + 2))
                 row = queue.get(key)
-            result = asyncio.run(execute(org, row))
+                self.assertEqual(row["state"], "approval", row["result"])
+                result = json.loads(row["result"])
+                queue.tick()
+                self.assertEqual(
+                    db.db.execute("SELECT count(*) FROM service_runs").fetchone()[0], i + 1
+                )
             self.assertEqual(result["response"], expected)
             self.assertIn("reviewer", result["sessions"])
+            self.run_cli(
+                "workflow",
+                "decide",
+                str(result["job"]),
+                "accept",
+                "--by",
+                "secretary",
+                "--reason",
+                "received",
+            )
             with connect(org) as db:
-                Queue(db).move(key, "completed", result)
+                self.assertEqual(Queue(db).get(key)["state"], "completed")
         body = """reply=await ctx.instruct("reviewer",task)
 ctx.review(reply["job"],True,"received")
 return reply["mode"]"""
