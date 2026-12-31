@@ -78,6 +78,38 @@ return r["mode"]"""
         self.assertIn("invalid_run", self.flow(body, "--inherit", "999999", error=True))
         self.assertEqual(self.run_cli("usage")["session_count"], 2)
 
+    def test_progress_history(self):
+        self.flow("""a=await ctx.audit('secretary','reviewer','first',['test'])
+return a['branch']""")
+        rows = self.run_cli("session", "history", "--project", "demo", "--body")
+        self.assertEqual(
+            [r["kind"] for r in rows], ["start", "request", "progress", "response", "finish"]
+        )
+        progress, reply = rows[2:4]
+        self.assertEqual(progress["body"], "Checking the files.")
+        self.assertEqual(reply["selection"]["method"], "tool_boundary")
+        self.assertEqual(reply["selection"]["tool_calls"], 2)
+        self.assertEqual(reply["body"], '{"checks": {"test": "fail"}}')
+        self.assertEqual(
+            reply["usage"]["characters"]["received"], len(progress["body"] + reply["body"])
+        )
+        self.assertNotIn("private thought", str(rows))
+        self.assertNotIn(
+            "Checking the files.", str(self.run_cli("session", "history", "--project", "demo"))
+        )
+
+    def test_json_prefix_in_same_message_still_fails(self):
+        self.runtime("malformed")
+        self.flow(
+            """a=await ctx.audit('secretary','reviewer','first',['test'])
+return a['branch']""",
+            error=True,
+        )
+        rows = self.run_cli("session", "history", "--project", "demo")
+        self.assertEqual([r["kind"] for r in rows], ["start", "request", "response", "finish"])
+        self.assertEqual(rows[-1]["format_reason"], "invalid_json")
+        self.assertEqual(rows[-2]["selection"]["method"], "stream")
+
     def test_review(self):
         body = """a=await ctx.audit('secretary','reviewer','first',['test'])
 b=await ctx.audit('secretary','reviewer','diff',['test'])

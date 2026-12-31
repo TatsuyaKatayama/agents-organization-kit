@@ -53,6 +53,10 @@ class ActivityClient:
         self.chunks = []
         self.messages = {}
         self.phases = {}
+        self.tool_count = 0
+        self.last_tool = {}
+        self.progress = []
+        self.selection = {}
         self.business_task = None
         self.attempted = False
         self.restricted = False
@@ -102,24 +106,52 @@ class ActivityClient:
         if len(self.chunks) <= before:
             return
         phase = harness.message_phase(update.field_meta or {})
-        key = (update.message_id, None if update.message_id else phase)
+        # With no message ID, a new tool invocation closes the current text.
+        key = (update.message_id, None) if update.message_id else (None, (self.tool_count, phase))
         self.messages.setdefault(key, []).append(self.chunks[-1])
+        self.last_tool[key] = self.tool_count
         if phase:
             self.phases[key] = phase
 
     def select_answer(self):
-        # Unlabelled streams without IDs remain a single message.
-        if self.chunks and self.messages:
-            candidates = [k for k in self.messages if self.phases.get(k) != "commentary"]
-            finals = [k for k in candidates if self.phases.get(k) == "final_answer"]
-            self.chunks = self.messages[(finals or candidates)[-1]] if candidates else []
+        if self.meter.overflow.is_set():
+            self.messages.clear()
+            self.phases.clear()
+            return
+        # Prefer an explicit final, then an identified message, then plain text.
+        # A tool status update alone never ends a message.
+        answer = None
+        method = "missing"
+        for key in reversed(self.messages):
+            phase = self.phases.get(key)
+            if phase == "final_answer":
+                answer, method = key, "final_answer"
+                break
+            if phase == "commentary" or self.last_tool[key] != self.tool_count:
+                continue
+            if key[0] and method != "message_id":
+                answer, method = key, "message_id"
+            elif answer is None:
+                answer, method = key, "tool_boundary" if self.tool_count else "stream"
+        self.progress = ["".join(parts) for key, parts in self.messages.items() if key != answer]
+        self.chunks = self.messages.get(answer, [])
+        self.selection = {
+            "method": method,
+            "tool_calls": self.tool_count,
+            "messages": len(self.messages),
+            "answer_chars": sum(map(len, self.chunks)),
+            "progress_chars": sum(map(len, self.progress)),
+        }
         self.messages.clear()
         self.phases.clear()
+        self.last_tool.clear()
 
     async def session_update(self, session_id, update, **kwargs):
         if session_id != self.external_id:
             return
         if self.attempted and update.session_update in ("tool_call", "tool_call_update"):
+            if update.session_update == "tool_call" and not self.meter.closed:
+                self.tool_count += 1
             self.calls.observe(update)
         models.observe(self, update)
         meta = getattr(update, "field_meta", None) or {}
@@ -129,7 +161,11 @@ class ActivityClient:
             self.usage["context_remaining"] = max(0, update.size - update.used)
             if update.cost is not None:
                 self.usage["cost"] = update.cost.model_dump(include={"amount", "currency"})
-        if isinstance(update, AgentMessageChunk) and isinstance(update.content, TextContentBlock):
+        if (
+            self.attempted
+            and isinstance(update, AgentMessageChunk)
+            and isinstance(update.content, TextContentBlock)
+        ):
             self.receive_text(update)
         # Keep update types, never raw reasoning, tool data or response text.
         # Sample a continuous stream without a database transaction per token.
@@ -469,12 +505,24 @@ async def ask(
                 row = ledger.end_acp(job, session, reason, state)
                 if reason == "end_turn":
                     continuity.remember(ledger, project, route_role, session)
+                    for index, body in enumerate(client.progress, 1):
+                        conversation.turn(
+                            ledger,
+                            project,
+                            session,
+                            "progress",
+                            body,
+                            restricted=client.restricted,
+                            role=route_role,
+                            sequence=index,
+                        )
                 conversation.turn(
                     ledger,
                     project,
                     session,
                     "response" if client.attempted else "not_sent",
-                    "".join(client.chunks) if reason == "end_turn" else None,
+                    "".join(client.chunks) if reason == "end_turn" and client.chunks else None,
+                    **({"selection": client.selection} if reason == "end_turn" else {}),
                     restricted=client.restricted,
                     role=route_role,
                     state=row["state"],

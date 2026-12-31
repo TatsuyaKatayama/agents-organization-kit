@@ -305,6 +305,13 @@ class WorkflowLibrary:
                     if result.get("dispatch") == "denied"
                     else {}
                 ),
+                **(
+                    {"reason": "format", "format_reason": result["format_reason"]}
+                    if result.get("reason") == "format"
+                    and result.get("format_reason")
+                    in ("missing", "invalid_json", "not_object", "schema")
+                    else {}
+                ),
                 branch=branch if isinstance(branch, str) else None,
             )
             return result
@@ -735,8 +742,10 @@ async def meeting(ctx):
         proposals=proposals,
         **references(files),
     )
-    field(summary, "conclusion")
-    field(summary, "reason")
+    if not all(
+        isinstance(summary.get(k), str) and summary[k].strip() for k in ("conclusion", "reason")
+    ):
+        return format_failure(summary)
     record = {
         "topic": topic,
         "chair": chair,
@@ -780,6 +789,18 @@ async def report(ctx):
     }
 
 
+def format_failure(answer):
+    problem = answer.get("format_reason") if answer.get("error") == "format" else None
+    return {
+        "state": "failed",
+        "reason": "format",
+        "response": answer,
+        "format_reason": problem
+        if problem in ("missing", "invalid_json", "not_object")
+        else "schema",
+    }
+
+
 async def review(ctx):
     d = ctx.data
     reviewer = field(d, "reviewer")
@@ -796,7 +817,7 @@ async def review(ctx):
         or set(checks) != set(conditions)
         or any(v not in ("pass", "fail", "unknown") for v in checks.values())
     ):
-        return {"state": "failed", "reason": "format", "response": answer}
+        return format_failure(answer)
     if "previous" in d:
         old = {k for k, v in d["previous"]["checks"].items() if v != "pass"}
         require(old <= set(answer.get("disposition", {})), "前回指摘の回答不足")
